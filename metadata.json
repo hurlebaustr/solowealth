@@ -1,0 +1,5 @@
+{
+  "name": "SoloWealth",
+  "description": "A privacy-focused, offline-first personal finance tracker with budgeting, asset management, and net worth analysis.",
+  "requestFramePermissions": []
+}
