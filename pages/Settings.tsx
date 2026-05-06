@@ -33,6 +33,8 @@ import {
   DEFAULT_BROKERAGE_ACCOUNT_TITLE,
 } from '../utils/personalization';
 
+const MAX_BACKUP_FILE_BYTES = 5 * 1024 * 1024;
+
 export const Settings = () => {
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [brokerageTitleInput, setBrokerageTitleInput] = useState(DEFAULT_BROKERAGE_ACCOUNT_TITLE);
@@ -104,6 +106,10 @@ export const Settings = () => {
     if (!file) return;
 
     try {
+      if (file.size > MAX_BACKUP_FILE_BYTES) {
+        throw new Error('Backup file is too large. Choose a SoloWealth backup under 5 MB.');
+      }
+
       const rawText = await file.text();
       const prepared = prepareBackupImport(JSON.parse(rawText));
       setPendingImport(prepared);

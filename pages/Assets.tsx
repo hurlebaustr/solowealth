@@ -62,6 +62,7 @@ const formatChartAxisValue = (value: number) =>
     notation: 'compact',
     maximumFractionDigits: value >= 100000 ? 1 : 2,
   }).format(value);
+const TICKER_PATTERN = /^[A-Z0-9.-]{1,12}$/;
 
 // Reusable Card for Liquid Assets
 const LiquidAssetCard = ({
@@ -551,7 +552,15 @@ export const Assets = () => {
       let completed = 0;
       for (const stock of stocks) {
         try {
-          const res = await fetch(`https://finnhub.io/api/v1/quote?symbol=${stock.ticker}&token=${settings.stockApiKey}`);
+          if (!TICKER_PATTERN.test(stock.ticker)) {
+            throw new Error('Invalid ticker format.');
+          }
+
+          const params = new URLSearchParams({
+            symbol: stock.ticker,
+            token: settings.stockApiKey,
+          });
+          const res = await fetch(`https://finnhub.io/api/v1/quote?${params.toString()}`);
           const data = await res.json();
           if (data.c) { // Current price
              await db.stocks.update(stock.id!, {
@@ -582,6 +591,10 @@ export const Assets = () => {
 
      if (!ticker) {
        setStatusMsg({ type: 'error', text: 'Enter a ticker symbol before adding a holding.' });
+       return;
+     }
+     if (!TICKER_PATTERN.test(ticker)) {
+       setStatusMsg({ type: 'error', text: 'Ticker symbols may only use letters, numbers, dots, and dashes.' });
        return;
      }
      if (shares === null) {

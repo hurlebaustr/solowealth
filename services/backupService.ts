@@ -21,6 +21,7 @@ export const KNOWN_BACKUP_TABLES = [
 
 type KnownBackupTable = (typeof KNOWN_BACKUP_TABLES)[number];
 type BackupPayload = Record<KnownBackupTable, unknown[]>;
+const DANGEROUS_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface PreparedBackupImport {
   data: BackupPayload;
@@ -34,11 +35,34 @@ const isObjectRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 };
 
+const hasDangerousObjectKey = (value: unknown): boolean => {
+  if (Array.isArray(value)) {
+    return value.some(hasDangerousObjectKey);
+  }
+
+  if (!isObjectRecord(value)) {
+    return false;
+  }
+
+  return Object.entries(value).some(([key, nestedValue]) => {
+    return DANGEROUS_OBJECT_KEYS.has(key) || hasDangerousObjectKey(nestedValue);
+  });
+};
+
 export const exportDatabaseBackup = async (database: SoloWealthDB): Promise<Record<string, unknown[]>> => {
   const snapshot: Record<string, unknown[]> = {};
 
   for (const table of database.tables) {
-    snapshot[table.name] = await table.toArray();
+    const rows = await table.toArray();
+
+    if (table.name === 'settings') {
+      snapshot[table.name] = rows.map((row: any) => {
+        const { stockApiKey, ...safeSettings } = row;
+        return safeSettings;
+      });
+    } else {
+      snapshot[table.name] = rows;
+    }
   }
 
   return snapshot;
@@ -79,6 +103,12 @@ export const prepareBackupImport = (rawBackup: unknown): PreparedBackupImport =>
 
     if (!Array.isArray(value)) {
       throw new Error(`Backup table "${tableName}" must be an array.`);
+    }
+    if (value.some(row => !isObjectRecord(row))) {
+      throw new Error(`Backup table "${tableName}" must contain object records only.`);
+    }
+    if (hasDangerousObjectKey(value)) {
+      throw new Error(`Backup table "${tableName}" contains unsafe object keys.`);
     }
 
     normalized[tableName] = value;
@@ -122,8 +152,9 @@ export const restoreDatabaseFromBackup = async (
 
 const escapeCsvValue = (value: string | number | undefined) => {
   const raw = value === undefined ? '' : String(value);
-  const escaped = raw.replace(/"/g, '""');
-  return /[",\n\r]/.test(raw) ? `"${escaped}"` : escaped;
+  const formulaSafe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  const escaped = formulaSafe.replace(/"/g, '""');
+  return /[",\n\r]/.test(formulaSafe) ? `"${escaped}"` : escaped;
 };
 
 export const buildExpensesCsv = (

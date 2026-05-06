@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { SoloWealthDB } from '../db';
 import {
   buildExpensesCsv,
+  exportDatabaseBackup,
   prepareBackupImport,
   restoreDatabaseFromBackup,
 } from '../services/backupService';
@@ -82,5 +83,40 @@ describe('backupService', () => {
 
     expect(csv).toContain(`"Trader, Joe's"`);
     expect(csv).toContain('"He said ""hello""\nSecond line"');
+  });
+
+  it('neutralizes spreadsheet formulas in CSV exports', () => {
+    const csv = buildExpensesCsv([
+      {
+        date: '2026-03-10',
+        merchantName: '=cmd',
+        amount: 19.5,
+        description: '+SUM(A1:A2)',
+      },
+    ]);
+
+    expect(csv).toContain("'=cmd");
+    expect(csv).toContain("'+SUM(A1:A2)");
+  });
+
+  it('omits stored API keys from exported backups', async () => {
+    const database = await createTestDb(`backup-no-secrets-${crypto.randomUUID()}`);
+    try {
+      await database.settings.add({ cashBalance: 0, currency: 'USD', stockApiKey: 'secret-token' });
+
+      const backup = await exportDatabaseBackup(database);
+
+      expect(JSON.stringify(backup)).not.toContain('secret-token');
+      expect((backup.settings[0] as any).stockApiKey).toBeUndefined();
+    } finally {
+      await database.delete();
+    }
+  });
+
+  it('rejects dangerous object keys in imported backups', () => {
+    expect(() => prepareBackupImport({
+      settings: [{ id: 1, cashBalance: 10, currency: 'USD' }],
+      categories: [{ id: 1, name: 'Food', type: 'expense', constructor: { prototype: { polluted: true } } }],
+    })).toThrow(/unsafe object keys/);
   });
 });
