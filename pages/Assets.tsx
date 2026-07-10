@@ -4,11 +4,8 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/index';
 import { formatCurrency, getCurrentMonthKey } from '../utils/formatters';
 import { format } from 'date-fns';
-import {
-  DEFAULT_BROKERAGE_ACCOUNT_SUBTITLE,
-  DEFAULT_BROKERAGE_ACCOUNT_TITLE,
-} from '../utils/personalization';
 import { parseNonNegativeAmount, parsePositiveAmount } from '../utils/validation';
+import { ensureBrokerageAccounts, getBrokerageAccountCashTotal } from '../utils/brokerageAccounts';
 import { DecimalInput } from '../components/DecimalInput';
 import {
   RefreshCw, Plus, Trash2, TrendingUp,
@@ -16,7 +13,7 @@ import {
   ArrowUpDown, ArrowUp, ArrowDown,
   Building2, Wallet, ShieldCheck, Search,
   PieChart as PieChartIcon,
-  Info,
+  Calendar,
   Briefcase,
   Box,
   Hash,
@@ -24,19 +21,14 @@ import {
   ChevronUp,
   Check,
   MoreVertical,
-  Clock,
   Percent,
-  SlidersHorizontal,
   RotateCcw,
-  Activity,
   Maximize2,
   Minimize2,
   Settings2,
   LineChart,
   Layers,
-  BarChart3,
   Coins,
-  Banknote
 } from 'lucide-react';
 import {
   PieChart, Pie, Cell, ResponsiveContainer, Tooltip as RechartsTooltip,
@@ -64,86 +56,18 @@ const formatChartAxisValue = (value: number) =>
   }).format(value);
 const TICKER_PATTERN = /^[A-Z0-9.-]{1,12}$/;
 
-// Reusable Card for Liquid Assets
-const LiquidAssetCard = ({
-  title,
-  balance,
-  onSave,
-  icon: Icon,
-  iconColorClass
-}: {
-  title: string,
-  balance: number,
-  onSave: (val: number) => Promise<void>,
-  icon: any,
-  iconColorClass: string
-}) => {
-  const [isEditing, setIsEditing] = useState(false);
-  const [tempVal, setTempVal] = useState('');
-  const [error, setError] = useState<string | null>(null);
+type LiquidAssetField = 'emergencyFundBalance' | 'checkingBalance' | 'cashBalance';
 
-  const handleStartEdit = () => {
-    setTempVal(balance === 0 ? '' : balance.toString());
-    setError(null);
-    setIsEditing(true);
-  };
-
-  const handleSave = async () => {
-    const rawValue = tempVal.trim() === '' ? '0' : tempVal;
-    const parsedValue = parseNonNegativeAmount(rawValue);
-    if (parsedValue === null) {
-      setError('Enter a valid balance that is zero or greater.');
-      return;
-    }
-
-    await onSave(parsedValue);
-    setError(null);
-    setIsEditing(false);
-  };
-
-  return (
-    <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-100 flex flex-col justify-between h-full hover:shadow-md transition-shadow">
-      <div className="flex justify-between items-start mb-4">
-         <h3 className="text-sm font-bold flex items-center gap-2 text-slate-500 uppercase tracking-tight">
-           <Icon size={18} className={iconColorClass} /> {title}
-         </h3>
-         {!isEditing && (
-           <button onClick={handleStartEdit} className="text-xs text-blue-600 hover:text-blue-800 font-bold transition-colors">
-             Update
-           </button>
-         )}
-      </div>
-
-      {isEditing ? (
-         <div className="space-y-2">
-           <div className="flex gap-2">
-             <DecimalInput
-               autoFocus
-               value={tempVal}
-               placeholder="0.00"
-               maxDecimalPlaces={2}
-               onChangeValue={value => {
-                 setTempVal(value);
-                 setError(null);
-               }}
-               className="bg-slate-50 text-slate-900 border border-slate-300 p-2 rounded-lg w-full text-xl font-bold focus:outline-none focus:ring-2 focus:ring-blue-500"
-               onKeyDown={e => e.key === 'Enter' && handleSave()}
-             />
-             <button onClick={handleSave} className="bg-blue-600 text-white px-3 py-2 rounded-lg hover:bg-blue-700 transition">
-               <Save size={18} />
-             </button>
-             <button onClick={() => { setIsEditing(false); setError(null); }} className="text-slate-400 hover:text-slate-600 px-2">
-               <X size={20} />
-             </button>
-           </div>
-           {error && <div className="text-xs font-semibold text-rose-600">{error}</div>}
-         </div>
-      ) : (
-         <div className="text-2xl font-black text-slate-800 tracking-tight">{formatCurrency(balance)}</div>
-      )}
-    </div>
-  );
-};
+const LIQUID_ASSET_ROWS: Array<{
+  field: LiquidAssetField;
+  title: string;
+  icon: typeof ShieldCheck;
+  iconColorClass: string;
+}> = [
+  { field: 'emergencyFundBalance', title: 'Emergency Fund', icon: ShieldCheck, iconColorClass: 'text-slate-600' },
+  { field: 'checkingBalance', title: 'Checking', icon: Building2, iconColorClass: 'text-blue-600' },
+  { field: 'cashBalance', title: 'Cash', icon: Wallet, iconColorClass: 'text-green-600' },
+];
 
 export const Assets = () => {
   const [newStock, setNewStock] = useState({ ticker: '', shares: '', cost: '' });
@@ -151,15 +75,13 @@ export const Assets = () => {
   const [stockSearch, setStockSearch] = useState('');
   const [statusMsg, setStatusMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Customization (Filter) Modal State
-  const [showFilterModal, setShowFilterModal] = useState(false);
-  const [activeFilters, setActiveFilters] = useState({
+  // Filter defaults for positions display
+  const [activeFilters] = useState({
     showStocks: true,
     showETFs: true,
     showCash: true,
     largestFive: false
   });
-  const [tempFilters, setTempFilters] = useState({ ...activeFilters });
 
   // Refresh State
   const [isRefreshing, setIsRefreshing] = useState(false);
@@ -176,6 +98,17 @@ export const Assets = () => {
   const [scaleMode, setScaleMode] = useState<'auto' | 'zero'>('auto');
   const [chartMetric, setChartMetric] = useState<'netWorth' | 'portfolio' | 'cash'>('portfolio');
   const [showScaleMenu, setShowScaleMenu] = useState(false);
+  const [isSnapshotExpanded, setIsSnapshotExpanded] = useState(true);
+  const [isPositionsSectionExpanded, setIsPositionsSectionExpanded] = useState(true);
+  const [isPhysicalInventoryExpanded, setIsPhysicalInventoryExpanded] = useState(true);
+  const [isLiquidAssetsExpanded, setIsLiquidAssetsExpanded] = useState(true);
+  const [editingLiquidAsset, setEditingLiquidAsset] = useState<{ field: LiquidAssetField; value: string } | null>(null);
+  const [expandedAccounts, setExpandedAccounts] = useState<Record<number, boolean>>({});
+  const [showAccountModal, setShowAccountModal] = useState(false);
+  const [editingAccount, setEditingAccount] = useState<{ id?: number; title: string; subtitle?: string } | null>(null);
+  const [accountForm, setAccountForm] = useState({ title: '', subtitle: '' });
+  const [editingAccountCash, setEditingAccountCash] = useState<{ accountId: number; value: string } | null>(null);
+  const [newStockAccountId, setNewStockAccountId] = useState<number | ''>('');
   const scaleMenuRef = useRef<HTMLDivElement>(null);
 
   // Close chart menu listener
@@ -205,6 +138,16 @@ export const Assets = () => {
   const stocks = useLiveQuery(() => db.stocks.toArray());
   const assets = useLiveQuery(() => db.assets.toArray());
   const snapshots = useLiveQuery(() => db.netWorthSnapshots.toArray());
+  const brokerageAccounts = useLiveQuery(() => db.brokerageAccounts.orderBy('sortOrder').toArray());
+
+  useEffect(() => {
+    void ensureBrokerageAccounts();
+  }, []);
+
+  useEffect(() => {
+    if (!brokerageAccounts?.length || newStockAccountId !== '') return;
+    setNewStockAccountId(brokerageAccounts[0].id!);
+  }, [brokerageAccounts, newStockAccountId]);
 
   // Chart Data Processing
   const chartData = useMemo(() => {
@@ -226,7 +169,7 @@ export const Assets = () => {
 
     const getValue = (s: any) => {
         switch (chartMetric) {
-            case 'portfolio': return s.stocks + (s.moneyMarket || 0); // Stocks + Money Market
+            case 'portfolio': return s.stocks + (s.moneyMarket || 0); // Stocks + account cash total
             case 'cash': return s.cash; // Total Liquid Cash
             case 'netWorth':
             default: return s.total;
@@ -238,6 +181,7 @@ export const Assets = () => {
           const d = parseLocal(s.date);
           return {
             index,
+            timestamp: d.getTime(),
             label: format(d, 'MMM d'),
             fullLabel: format(d, 'MMM d, yyyy'),
             value: getValue(s)
@@ -264,6 +208,7 @@ export const Assets = () => {
           const d = new Date(y, m - 1, 1);
           return {
             index,
+            timestamp: d.getTime(),
             label: format(d, 'MMM yy'),
             fullLabel: format(d, 'MMMM yyyy'),
             value: item.avg
@@ -283,6 +228,7 @@ export const Assets = () => {
        const avg = vals.reduce((sum, v) => sum + v, 0) / vals.length;
        return {
           index,
+          timestamp: new Date(Number(year), 0, 1).getTime(),
           label: year,
           fullLabel: year,
           value: avg
@@ -300,8 +246,8 @@ export const Assets = () => {
 
   const getMetricSubtitle = () => {
     switch(chartMetric) {
-      case 'portfolio': return 'Stocks + Money Market';
-      case 'cash': return 'Money Market, Checking, Cash & Emergency Fund';
+      case 'portfolio': return 'Stocks + Account Cash';
+      case 'cash': return 'Checking, Cash, Emergency Fund & Account Cash';
       case 'netWorth': default: return 'All Financial & Physical Assets';
     }
   };
@@ -422,13 +368,46 @@ export const Assets = () => {
   }, [stocks]);
 
   const totalCash = useMemo(() => {
+    if (!settings) return getBrokerageAccountCashTotal(brokerageAccounts);
+    return (settings.cashBalance || 0) + (settings.checkingBalance || 0) + (settings.emergencyFundBalance || 0) +
+      getBrokerageAccountCashTotal(brokerageAccounts);
+  }, [settings, brokerageAccounts]);
+
+  const liquidAssetsTotal = useMemo(() => {
     if (!settings) return 0;
-    return (settings.cashBalance || 0) + (settings.checkingBalance || 0) + (settings.moneyMarketBalance || 0) + (settings.emergencyFundBalance || 0);
+    return (settings.cashBalance || 0) + (settings.checkingBalance || 0) + (settings.emergencyFundBalance || 0);
   }, [settings]);
 
-  // Brokerage Account Specific Value (Stocks + Money Market) - For Table Display
-  const brokerageCash = settings?.moneyMarketBalance || 0;
-  const brokerageAccountValue = portfolioSummary.marketValue + brokerageCash;
+  const getLiquidAssetBalance = (field: LiquidAssetField) => settings?.[field] || 0;
+
+  const handleSaveLiquidAssetEdit = async () => {
+    if (!editingLiquidAsset) return;
+
+    const parsed = parseNonNegativeAmount(
+      editingLiquidAsset.value.trim() === '' ? '0' : editingLiquidAsset.value
+    );
+    if (parsed === null) {
+      setStatusMsg({ type: 'error', text: 'Enter a valid balance that is zero or greater.' });
+      return;
+    }
+
+    await handleUpdateLiquidAsset(editingLiquidAsset.field, parsed);
+    setEditingLiquidAsset(null);
+    setStatusMsg({ type: 'success', text: 'Liquid balance updated.' });
+  };
+
+  const brokerageAccountCashTotal = useMemo(
+    () => getBrokerageAccountCashTotal(brokerageAccounts),
+    [brokerageAccounts]
+  );
+
+  // Positions aggregate across all brokerage accounts
+  const totalPositionsValue = useMemo(() => {
+    if (!stocks || !brokerageAccounts) return 0;
+    const stockValue = stocks.reduce((acc, s) => acc + (s.shares * (s.manualPrice || 0)), 0);
+    const accountCash = brokerageAccounts.reduce((acc, account) => acc + (account.cashBalance || 0), 0);
+    return stockValue + accountCash;
+  }, [stocks, brokerageAccounts]);
 
   // Asset Metrics
   const assetSummary = useMemo(() => {
@@ -438,31 +417,31 @@ export const Assets = () => {
     return { totalValue: total, totalAppreciation: total - cost, count: assets.length };
   }, [assets]);
 
-  const handleUpdateLiquidAsset = async (field: keyof typeof settings, val: number) => {
+  const syncTodaySnapshotCash = async (nextTotalCash: number, nextAccountCash: number) => {
+    const today = format(new Date(), 'yyyy-MM-dd');
+    const existing = await db.netWorthSnapshots.where('date').equals(today).first();
+
+    if (existing) {
+      const newTotal = nextTotalCash + existing.stocks + existing.assets;
+      await db.netWorthSnapshots.update(existing.id!, {
+        cash: nextTotalCash,
+        moneyMarket: nextAccountCash,
+        total: newTotal,
+      });
+    }
+  };
+
+  const handleUpdateLiquidAsset = async (field: 'cashBalance' | 'checkingBalance' | 'emergencyFundBalance', val: number) => {
      if (!settings) return;
-     // 1. Update Settings
      await db.settings.update(settings.id!, { [field]: val });
 
-     // 2. Automatically Update Today's Snapshot if it exists to keep "Current" view in sync
-     // We need to recalculate total liquid cash manually because the hook update might be delayed
-     const currentCash = (field === 'cashBalance' ? val : (settings.cashBalance || 0)) +
-                         (field === 'checkingBalance' ? val : (settings.checkingBalance || 0)) +
-                         (field === 'moneyMarketBalance' ? val : (settings.moneyMarketBalance || 0)) +
-                         (field === 'emergencyFundBalance' ? val : (settings.emergencyFundBalance || 0));
+     const nextTotalCash =
+       (field === 'cashBalance' ? val : (settings.cashBalance || 0)) +
+       (field === 'checkingBalance' ? val : (settings.checkingBalance || 0)) +
+       (field === 'emergencyFundBalance' ? val : (settings.emergencyFundBalance || 0)) +
+       brokerageAccountCashTotal;
 
-     const currentMM = field === 'moneyMarketBalance' ? val : (settings.moneyMarketBalance || 0);
-
-     const today = format(new Date(), 'yyyy-MM-dd');
-     const existing = await db.netWorthSnapshots.where('date').equals(today).first();
-
-     if (existing) {
-        const newTotal = currentCash + existing.stocks + existing.assets;
-        await db.netWorthSnapshots.update(existing.id!, {
-           cash: currentCash,
-           moneyMarket: currentMM,
-           total: newTotal
-        });
-     }
+     await syncTodaySnapshotCash(nextTotalCash, brokerageAccountCashTotal);
   };
 
   const handleUpdateSnapshot = async () => {
@@ -473,7 +452,7 @@ export const Assets = () => {
     const stocksVal = portfolioSummary.marketValue;
     const assetsVal = assetSummary.totalValue;
     const total = cash + stocksVal + assetsVal;
-    const moneyMarket = settings?.moneyMarketBalance || 0;
+    const moneyMarket = brokerageAccountCashTotal;
 
     try {
       const existing = await db.netWorthSnapshots.where('date').equals(today).first();
@@ -514,22 +493,215 @@ export const Assets = () => {
     }
   };
 
-  const mmBalance = settings?.moneyMarketBalance || 0;
-  const brokerageAccountTitle = settings?.brokerageAccountTitle || DEFAULT_BROKERAGE_ACCOUNT_TITLE;
-  const brokerageAccountSubtitle = settings?.brokerageAccountSubtitle || DEFAULT_BROKERAGE_ACCOUNT_SUBTITLE;
 
-  const handleResetFilters = () => {
-    setTempFilters({
-      showStocks: true,
-      showETFs: true,
-      showCash: true,
-      largestFive: false
+  const sortEnrichedStocks = <T extends Record<string, any>>(items: T[]) => {
+    const sorted = [...items];
+
+    if (activeFilters.largestFive) {
+      sorted.sort((a, b) => b.value - a.value);
+      return sorted.slice(0, 5).sort((a, b) => {
+        const key = sortConfig.key as keyof typeof a;
+        let valA = a[key] as any ?? 0;
+        let valB = b[key] as any ?? 0;
+
+        if (typeof valA === 'string') valA = valA.toLowerCase();
+        if (typeof valB === 'string') valB = valB.toLowerCase();
+
+        if (valA < valB) return sortConfig.direction === 'asc' ? -1 : 1;
+        if (valA > valB) return sortConfig.direction === 'asc' ? 1 : -1;
+        return 0;
+      });
+    }
+
+    sorted.sort((a, b) => {
+      const key = sortConfig.key as keyof typeof a;
+      let valA = a[key] as any ?? 0;
+      let valB = b[key] as any ?? 0;
+
+      if (typeof valA === 'string') valA = valA.toLowerCase();
+      if (typeof valB === 'string') valB = valB.toLowerCase();
+
+      if (valA < valB) return sortConfig.direction === 'asc' ? -1 : 1;
+      if (valA > valB) return sortConfig.direction === 'asc' ? 1 : -1;
+      return 0;
     });
+
+    return sorted;
   };
 
-  const handleApplyFilters = () => {
-    setActiveFilters({ ...tempFilters });
-    setShowFilterModal(false);
+  const positionAccountGroups = useMemo(() => {
+    if (!stocks || !brokerageAccounts?.length) return [];
+
+    const fallbackAccountId = brokerageAccounts[0].id!;
+    let filteredStocks = [...stocks];
+
+    if (stockSearch) {
+      const q = stockSearch.toLowerCase();
+      filteredStocks = filteredStocks.filter(s => s.ticker.toLowerCase().includes(q));
+    }
+
+    return brokerageAccounts.map(account => {
+      const accountId = account.id!;
+      const accountStocks = filteredStocks.filter(
+        stock => (stock.accountId ?? fallbackAccountId) === accountId
+      );
+
+      const enriched = accountStocks.map(s => {
+        const currentPrice = s.manualPrice || 0;
+        const value = s.shares * currentPrice;
+        const costBasis = s.costBasis || 0;
+        const totalCost = s.shares * costBasis;
+        const totalGain = value - totalCost;
+        const totalGainPct = totalCost > 0 ? (totalGain / totalCost) * 100 : 0;
+        const todayGain = (s.todaysChange || 0) * s.shares;
+
+        return {
+          ...s,
+          price: currentPrice,
+          value,
+          cost: costBasis,
+          todayGL: todayGain,
+          todayGLPct: s.todaysChangePercent || 0,
+          totalGL: totalGain,
+          totalGLPct: totalGainPct,
+          accountPercent: 0,
+        };
+      });
+
+      const marketValue = enriched.reduce((sum, stock) => sum + stock.value, 0);
+      const cash = account.cashBalance || 0;
+      const total = marketValue + cash;
+      const stocksWithPercent = enriched.map(stock => ({
+        ...stock,
+        accountPercent: total > 0 ? (stock.value / total) * 100 : 0,
+      }));
+
+      return {
+        account,
+        stocks: sortEnrichedStocks(stocksWithPercent),
+        marketValue,
+        cash,
+        total,
+      };
+    });
+  }, [stocks, brokerageAccounts, stockSearch, activeFilters, sortConfig]);
+
+  const totalPositionLineItems = useMemo(() => {
+    const stockCount = positionAccountGroups.reduce((sum, group) => sum + group.stocks.length, 0);
+    const cashRows = activeFilters.showCash ? positionAccountGroups.length : 0;
+    return stockCount + cashRows;
+  }, [positionAccountGroups, activeFilters.showCash]);
+
+  const isAccountExpanded = (accountId: number) => expandedAccounts[accountId] ?? true;
+
+  const toggleAccountExpanded = (accountId: number) => {
+    setExpandedAccounts(current => ({
+      ...current,
+      [accountId]: !(current[accountId] ?? true),
+    }));
+  };
+
+  const openAccountModal = (account?: { id?: number; title: string; subtitle?: string }) => {
+    if (account) {
+      setEditingAccount(account);
+      setAccountForm({
+        title: account.title,
+        subtitle: account.subtitle || '',
+      });
+    } else {
+      setEditingAccount(null);
+      setAccountForm({ title: '', subtitle: '' });
+    }
+    setShowAccountModal(true);
+  };
+
+  const handleSaveAccount = async () => {
+    const title = accountForm.title.trim();
+    if (!title) {
+      setStatusMsg({ type: 'error', text: 'Enter an account name before saving.' });
+      return;
+    }
+
+    const subtitle = accountForm.subtitle.trim();
+    const payload = {
+      title,
+      subtitle: subtitle || undefined,
+    };
+
+    if (editingAccount?.id) {
+      await db.brokerageAccounts.update(editingAccount.id, payload);
+      setStatusMsg({ type: 'success', text: `Updated ${title}.` });
+    } else {
+      const sortOrder = await db.brokerageAccounts.count();
+      const accountId = await db.brokerageAccounts.add({
+        ...payload,
+        cashBalance: 0,
+        sortOrder,
+        createdAt: new Date().toISOString(),
+      });
+      setNewStockAccountId(accountId);
+      setStatusMsg({ type: 'success', text: `Added ${title}.` });
+    }
+
+    setShowAccountModal(false);
+    setEditingAccount(null);
+    setAccountForm({ title: '', subtitle: '' });
+  };
+
+  const handleSaveAccountCash = async (accountId: number) => {
+    if (!editingAccountCash || editingAccountCash.accountId !== accountId) return;
+
+    const cashBalance = parseNonNegativeAmount(
+      editingAccountCash.value.trim() === '' ? '0' : editingAccountCash.value
+    );
+    if (cashBalance === null) {
+      setStatusMsg({ type: 'error', text: 'Cash balance must be zero or greater.' });
+      return;
+    }
+
+    await db.brokerageAccounts.update(accountId, { cashBalance });
+    setEditingAccountCash(null);
+
+    const nextAccountCash = (brokerageAccounts || []).reduce((sum, account) => {
+      if (account.id === accountId) return sum + cashBalance;
+      return sum + (account.cashBalance || 0);
+    }, 0);
+
+    const nextTotalCash =
+      (settings?.cashBalance || 0) +
+      (settings?.checkingBalance || 0) +
+      (settings?.emergencyFundBalance || 0) +
+      nextAccountCash;
+
+    await syncTodaySnapshotCash(nextTotalCash, nextAccountCash);
+    setStatusMsg({ type: 'success', text: 'Account cash updated.' });
+  };
+
+  const handleDeleteAccount = async (accountId: number) => {
+    const accountCount = await db.brokerageAccounts.count();
+    if (accountCount <= 1) {
+      setStatusMsg({ type: 'error', text: 'At least one brokerage account is required.' });
+      return;
+    }
+
+    const holdingsCount = await db.stocks.where('accountId').equals(accountId).count();
+    if (holdingsCount > 0) {
+      setStatusMsg({ type: 'error', text: 'Move or remove holdings from this account before deleting it.' });
+      return;
+    }
+
+    const account = await db.brokerageAccounts.get(accountId);
+    await db.brokerageAccounts.delete(accountId);
+    if (newStockAccountId === accountId) {
+      const remaining = await db.brokerageAccounts.orderBy('sortOrder').first();
+      setNewStockAccountId(remaining?.id ?? '');
+    }
+    setExpandedAccounts(current => {
+      const next = { ...current };
+      delete next[accountId];
+      return next;
+    });
+    setStatusMsg({ type: 'success', text: `Deleted ${account?.title || 'account'}.` });
   };
 
   const handleSort = (key: string) => {
@@ -602,7 +774,11 @@ export const Assets = () => {
        return;
      }
      if (cost === null) {
-       setStatusMsg({ type: 'error', text: 'Cost basis must be a valid number that is zero or greater.' });
+       setStatusMsg({ type: 'error', text: 'Avg. Cost must be a valid number that is zero or greater.' });
+       return;
+     }
+     if (!newStockAccountId) {
+       setStatusMsg({ type: 'error', text: 'Select a brokerage account before adding a holding.' });
        return;
      }
 
@@ -611,77 +787,13 @@ export const Assets = () => {
         shares: shares,
         costBasis: cost,
         manualPrice: cost, // Init with cost
+        accountId: newStockAccountId,
         updatedAt: new Date().toISOString()
      });
 
      setNewStock({ ticker: '', shares: '', cost: '' });
      setStatusMsg({ type: 'success', text: `Added ${ticker} to your holdings.` });
   };
-
-  const filteredAndSortedStocks = useMemo(() => {
-    if (!stocks) return [];
-    let result = [...stocks];
-
-    if (stockSearch) {
-      const q = stockSearch.toLowerCase();
-      result = result.filter(s => s.ticker.toLowerCase().includes(q));
-    }
-
-    const enriched = result.map(s => {
-       const currentPrice = s.manualPrice || 0;
-       const value = s.shares * currentPrice;
-       const costBasis = s.costBasis || 0;
-       const totalCost = s.shares * costBasis;
-       const totalGain = value - totalCost;
-       const totalGainPct = totalCost > 0 ? (totalGain / totalCost) * 100 : 0;
-       const todayGain = (s.todaysChange || 0) * s.shares;
-
-       return {
-         ...s,
-         price: currentPrice,
-         value,
-         cost: costBasis,
-         todayGL: todayGain,
-         todayGLPct: s.todaysChangePercent || 0,
-         totalGL: totalGain,
-         totalGLPct: totalGainPct,
-         accountPercent: brokerageAccountValue > 0 ? (value / brokerageAccountValue) * 100 : 0
-       };
-    });
-
-    if (activeFilters.largestFive) {
-       enriched.sort((a, b) => b.value - a.value);
-       // Take top 5
-       return enriched.slice(0, 5).sort((a, b) => {
-         const key = sortConfig.key as keyof typeof a;
-         let valA = a[key] as any ?? 0;
-         let valB = b[key] as any ?? 0;
-
-         if (typeof valA === 'string') valA = valA.toLowerCase();
-         if (typeof valB === 'string') valB = valB.toLowerCase();
-
-         if (valA < valB) return sortConfig.direction === 'asc' ? -1 : 1;
-         if (valA > valB) return sortConfig.direction === 'asc' ? 1 : -1;
-         return 0;
-       });
-    }
-
-    // Normal sort
-    enriched.sort((a, b) => {
-       const key = sortConfig.key as keyof typeof a;
-       let valA = a[key] as any ?? 0;
-       let valB = b[key] as any ?? 0;
-
-       if (typeof valA === 'string') valA = valA.toLowerCase();
-       if (typeof valB === 'string') valB = valB.toLowerCase();
-
-       if (valA < valB) return sortConfig.direction === 'asc' ? -1 : 1;
-       if (valA > valB) return sortConfig.direction === 'asc' ? 1 : -1;
-       return 0;
-    });
-
-    return enriched;
-  }, [stocks, stockSearch, activeFilters, sortConfig, brokerageAccountValue]);
 
   const SortIcon = ({ column }: { column: string }) => {
     if (sortConfig.key !== column) return <ArrowUpDown size={12} className="text-slate-300 ml-1 inline" />;
@@ -691,7 +803,7 @@ export const Assets = () => {
   };
 
   return (
-    <div className="space-y-8 pb-32">
+    <div className="space-y-8 pb-8">
       {statusMsg && (
         <div className={`px-4 py-3 rounded-xl border text-sm font-medium ${
           statusMsg.type === 'success'
@@ -702,19 +814,96 @@ export const Assets = () => {
         </div>
       )}
 
-      <div className="p-4 bg-blue-50/50 border border-blue-100 rounded-xl flex items-start gap-3">
-        <Info size={18} className="text-blue-500 shrink-0 mt-0.5" />
-        <p className="text-xs font-bold text-blue-700 uppercase tracking-tighter leading-relaxed">
-          Liquid balances are maintained manually here. Transactions do not auto-update account balances, and portfolio view means stocks plus money market only.
-        </p>
-      </div>
+      {/* 1. Liquid Assets */}
+      <div className="bg-white rounded-lg shadow-sm border border-slate-200">
+        <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-4">
+          <div className="flex min-w-0 flex-wrap items-center gap-3">
+            <h3 className="text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
+              <Coins size={18} className="text-blue-600" />
+              Liquid Assets
+            </h3>
+            {!isLiquidAssetsExpanded && (
+              <>
+                <span className="font-black text-slate-800 tabular-nums">{formatCurrency(liquidAssetsTotal)}</span>
+                <span className="text-slate-400">•</span>
+                <span className="font-semibold text-slate-500">3 accounts</span>
+              </>
+            )}
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsLiquidAssetsExpanded(prev => !prev)}
+            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:border-slate-300 hover:bg-slate-50"
+            aria-expanded={isLiquidAssetsExpanded}
+            aria-label={isLiquidAssetsExpanded ? 'Collapse liquid assets' : 'Expand liquid assets'}
+          >
+            {isLiquidAssetsExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+          </button>
+        </div>
 
-      {/* 1. Liquid Assets Recap */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <LiquidAssetCard title="Money Market" balance={settings?.moneyMarketBalance || 0} icon={TrendingUp} iconColorClass="text-purple-600" onSave={(val) => handleUpdateLiquidAsset('moneyMarketBalance', val)} />
-        <LiquidAssetCard title="Emergency Fund" balance={settings?.emergencyFundBalance || 0} icon={ShieldCheck} iconColorClass="text-slate-600" onSave={(val) => handleUpdateLiquidAsset('emergencyFundBalance', val)} />
-        <LiquidAssetCard title="Checking" balance={settings?.checkingBalance || 0} icon={Building2} iconColorClass="text-blue-600" onSave={(val) => handleUpdateLiquidAsset('checkingBalance', val)} />
-        <LiquidAssetCard title="Cash" balance={settings?.cashBalance || 0} icon={Wallet} iconColorClass="text-green-600" onSave={(val) => handleUpdateLiquidAsset('cashBalance', val)} />
+        {isLiquidAssetsExpanded && (
+          <div className="divide-y divide-slate-100">
+            {LIQUID_ASSET_ROWS.map(row => {
+              const Icon = row.icon;
+              const balance = getLiquidAssetBalance(row.field);
+              const isEditing = editingLiquidAsset?.field === row.field;
+
+              return (
+                <div key={row.field} className="group/liquid-row flex items-center justify-between gap-4 p-4 text-[11px] transition-colors hover:bg-slate-50">
+                  <div className="flex items-center gap-4">
+                    <div className="rounded bg-slate-50 p-2 group-hover/liquid-row:bg-white">
+                      <Icon size={18} className={row.iconColorClass} />
+                    </div>
+                    <div>
+                      <div className="text-sm font-black uppercase tracking-tight text-slate-500">{row.title}</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {isEditing ? (
+                      <>
+                        <DecimalInput
+                          autoFocus
+                          className="w-32 bg-white border border-blue-500 rounded p-1.5 text-right text-sm font-black outline-none"
+                          value={editingLiquidAsset.value}
+                          maxDecimalPlaces={2}
+                          onChangeValue={value => setEditingLiquidAsset({ field: row.field, value })}
+                          onKeyDown={e => e.key === 'Enter' && handleSaveLiquidAssetEdit()}
+                        />
+                        <button
+                          onClick={handleSaveLiquidAssetEdit}
+                          className="text-emerald-600 p-1 hover:bg-emerald-50 rounded"
+                        >
+                          <Check size={14} />
+                        </button>
+                        <button
+                          onClick={() => setEditingLiquidAsset(null)}
+                          className="text-slate-400 p-1 hover:bg-slate-100 rounded"
+                        >
+                          <X size={14} />
+                        </button>
+                      </>
+                    ) : (
+                      <div className="inline-flex items-center gap-1">
+                        <span className="text-lg font-black tabular-nums text-slate-800">{formatCurrency(balance)}</span>
+                        <button
+                          type="button"
+                          onClick={() => setEditingLiquidAsset({
+                            field: row.field,
+                            value: balance === 0 ? '' : String(balance),
+                          })}
+                          className="rounded p-1 text-blue-600 opacity-0 transition-opacity hover:bg-blue-50 group-hover/liquid-row:opacity-100 focus:opacity-100"
+                          aria-label={`Edit ${row.title}`}
+                        >
+                          <Edit2 size={12} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* 2. Wealth Trajectory Chart — TradingView Style */}
@@ -728,202 +917,163 @@ export const Assets = () => {
             className="pointer-events-none absolute inset-0 opacity-90"
             style={{
               background: `
-                radial-gradient(circle at top left, rgba(41,98,255,0.18), transparent 30%),
-                radial-gradient(circle at top right, ${chartSummary.isPositive ? 'rgba(34,171,148,0.12)' : 'rgba(242,54,69,0.12)'}, transparent 28%),
-                linear-gradient(180deg, rgba(255,255,255,0.02), transparent 42%)
+                radial-gradient(circle at top left, rgba(41,98,255,0.16), transparent 28%),
+                radial-gradient(circle at top right, ${chartSummary.isPositive ? 'rgba(34,171,148,0.13)' : 'rgba(242,54,69,0.13)'}, transparent 30%),
+                linear-gradient(180deg, rgba(11,26,43,0.92), rgba(8,21,35,0.98) 52%, rgba(7,19,32,1))
               `,
             }}
           />
-          <div className="relative z-10 border-b px-6 pb-5 pt-6" style={{ borderColor: 'rgba(120,123,134,0.14)' }}>
-              <div className="flex flex-col gap-6 xl:flex-row xl:items-start xl:justify-between">
-                  <div className="flex flex-col gap-1">
-                      <div className="flex flex-wrap items-center gap-3">
-                        <div className="flex items-center gap-2">
-                          <span className="h-2.5 w-2.5 rounded-full" style={{ background: chartTone, boxShadow: `0 0 18px ${chartTone}` }} />
-                          <span className="text-[11px] font-semibold uppercase tracking-[0.22em]" style={{ color: TRADING_VIEW_THEME.muted }}>
-                            Local Snapshot Feed
-                          </span>
-                        </div>
-                        <div
-                          className="rounded-full border px-2.5 py-1 text-[10px] font-semibold uppercase tracking-[0.18em]"
-                          style={{ borderColor: 'rgba(120,123,134,0.22)', color: TRADING_VIEW_THEME.muted, background: 'rgba(30,34,45,0.7)' }}
-                        >
-                          {chartSummary.points} data points
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-3">
-                        <div
-                          className="flex h-11 w-11 items-center justify-center rounded-2xl border"
-                          style={{ borderColor: 'rgba(41,98,255,0.2)', background: 'rgba(41,98,255,0.12)', color: TRADING_VIEW_THEME.accent }}
-                        >
-                          {chartMetric === 'portfolio' ? <LineChart size={20} /> :
-                           chartMetric === 'cash' ? <Wallet size={20} /> :
-                           <TrendingUp size={20} />}
-                        </div>
-                        <div>
-                          <h3 className="text-[26px] font-semibold leading-none tracking-tight" style={{ color: TRADING_VIEW_THEME.text }}>
-                            {getMetricTitle()}
-                          </h3>
-                          <span className="mt-1 block text-sm" style={{ color: TRADING_VIEW_THEME.muted }}>
-                            {getMetricSubtitle()}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Current value + change — prominent like TradingView price display */}
-                      <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
-                        <span className="text-[42px] font-semibold leading-none tracking-[-0.03em] tabular-nums" style={{ color: TRADING_VIEW_THEME.text }}>
-                          {formatCurrency(chartSummary.currentValue)}
-                        </span>
-                        {chartSummary.points > 1 && (
-                          <div className="pb-1">
-                            <div className="text-lg font-semibold leading-none tabular-nums" style={{ color: chartTone }}>
-                              {chartSummary.periodChange >= 0 ? '+' : ''}{formatCurrency(chartSummary.periodChange)}
-                              {' '}
-                              ({chartSummary.periodChange >= 0 ? '+' : ''}{chartSummary.periodChangePercent.toFixed(2)}%)
-                            </div>
-                            <div className="mt-1 text-[11px] font-medium uppercase tracking-[0.18em]" style={{ color: TRADING_VIEW_THEME.muted }}>
-                              Selected range change
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 text-[11px] font-medium uppercase tracking-[0.18em]" style={{ color: TRADING_VIEW_THEME.muted }}>
-                        <Clock size={13} />
-                        <span>{chartSummary.latestLabel || 'No snapshots yet'}</span>
-                        {chartSummary.points > 1 && (
-                          <>
-                            <span style={{ color: TRADING_VIEW_THEME.border }}>•</span>
-                            <span>{chartSummary.startLabel} to {chartSummary.latestLabel}</span>
-                          </>
-                        )}
-                      </div>
-                  </div>
-
-                  {/* View Switcher & Settings */}
-                  <div className="flex w-full flex-col gap-4 xl:w-auto xl:min-w-[320px]">
-                    {/* Scale & Metric Dropdown */}
-                    <div className="relative" ref={scaleMenuRef}>
-                      <button
-                          onClick={() => setShowScaleMenu(!showScaleMenu)}
-                          className="flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-semibold transition-colors"
-                          style={{
-                            color: showScaleMenu ? TRADING_VIEW_THEME.text : TRADING_VIEW_THEME.muted,
-                            borderColor: showScaleMenu ? 'rgba(41,98,255,0.32)' : 'rgba(120,123,134,0.2)',
-                            background: showScaleMenu ? 'rgba(41,98,255,0.12)' : 'rgba(30,34,45,0.72)',
-                          }}
-                          title="Chart Settings"
-                      >
-                          <Settings2 size={14} />
-                          Chart Settings
-                      </button>
-
-                      {showScaleMenu && (
-                        <div className="absolute right-0 top-full z-50 mt-2 w-64 rounded-2xl border p-2 shadow-2xl" style={{ background: 'rgba(22,27,38,0.98)', borderColor: TRADING_VIEW_THEME.border }}>
-                            <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.2em]" style={{ color: TRADING_VIEW_THEME.muted }}>Display Data</div>
-                            <button
-                              onClick={() => { setChartMetric('portfolio'); setShowScaleMenu(false); }}
-                              className={`w-full flex items-center justify-between px-3 py-2 rounded text-xs font-medium transition-colors`}
-                              style={{ color: chartMetric === 'portfolio' ? '#2962ff' : '#d1d4dc', background: chartMetric === 'portfolio' ? '#2962ff1a' : 'transparent' }}
-                            >
-                              <span className="flex items-center gap-2"><LineChart size={14}/> Portfolio (Stocks & Money Market)</span>
-                              {chartMetric === 'portfolio' && <Check size={14}/>}
-                            </button>
-                            <button
-                              onClick={() => { setChartMetric('netWorth'); setShowScaleMenu(false); }}
-                              className={`w-full flex items-center justify-between px-3 py-2 rounded text-xs font-medium transition-colors`}
-                              style={{ color: chartMetric === 'netWorth' ? '#2962ff' : '#d1d4dc', background: chartMetric === 'netWorth' ? '#2962ff1a' : 'transparent' }}
-                            >
-                              <span className="flex items-center gap-2"><Layers size={14}/> Total Net Worth</span>
-                              {chartMetric === 'netWorth' && <Check size={14}/>}
-                            </button>
-                            <button
-                              onClick={() => { setChartMetric('cash'); setShowScaleMenu(false); }}
-                              className={`w-full flex items-center justify-between px-3 py-2 rounded text-xs font-medium transition-colors`}
-                              style={{ color: chartMetric === 'cash' ? '#2962ff' : '#d1d4dc', background: chartMetric === 'cash' ? '#2962ff1a' : 'transparent' }}
-                            >
-                              <span className="flex items-center gap-2"><Wallet size={14}/> Cash Equivalents</span>
-                              {chartMetric === 'cash' && <Check size={14}/>}
-                            </button>
-
-                            <div className="my-1" style={{ height: 1, background: '#2a2e39' }} />
-
-                            <div className="text-[10px] font-semibold uppercase tracking-wider px-2 py-1" style={{ color: '#787b86' }}>Scale Mode</div>
-                            <button
-                              onClick={() => { setScaleMode('auto'); setShowScaleMenu(false); }}
-                              className={`w-full flex items-center justify-between px-3 py-2 rounded text-xs font-medium transition-colors`}
-                              style={{ color: scaleMode === 'auto' ? '#2962ff' : '#d1d4dc', background: scaleMode === 'auto' ? '#2962ff1a' : 'transparent' }}
-                            >
-                              <span className="flex items-center gap-2"><Maximize2 size={14}/> Auto (Fit Data)</span>
-                              {scaleMode === 'auto' && <Check size={14}/>}
-                            </button>
-                            <button
-                              onClick={() => { setScaleMode('zero'); setShowScaleMenu(false); }}
-                              className={`w-full flex items-center justify-between px-3 py-2 rounded text-xs font-medium transition-colors`}
-                              style={{ color: scaleMode === 'zero' ? '#2962ff' : '#d1d4dc', background: scaleMode === 'zero' ? '#2962ff1a' : 'transparent' }}
-                            >
-                              <span className="flex items-center gap-2"><Minimize2 size={14}/> Regular (0-Based)</span>
-                              {scaleMode === 'zero' && <Check size={14}/>}
-                            </button>
-                        </div>
-                      )}
+          <div
+            className="relative z-10 border-b px-5 py-4"
+            style={{ borderColor: 'rgba(120,123,134,0.16)' }}
+          >
+              <div className="flex flex-col gap-4 min-[1180px]:flex-row min-[1180px]:items-center min-[1180px]:justify-between min-[1180px]:gap-5">
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-5 gap-y-3 min-[1180px]:flex-nowrap">
+                  <div className="flex min-w-[210px] shrink-0 items-center gap-3">
+                    <div
+                      className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border"
+                      style={{ borderColor: 'rgba(41,98,255,0.46)', background: 'rgba(41,98,255,0.15)', color: TRADING_VIEW_THEME.accent }}
+                    >
+                      {chartMetric === 'portfolio' ? <LineChart size={23} /> :
+                       chartMetric === 'cash' ? <Wallet size={23} /> :
+                       <TrendingUp size={23} />}
                     </div>
-
-                    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-2">
-                      <div className="rounded-2xl border px-4 py-3" style={{ borderColor: 'rgba(120,123,134,0.18)', background: 'rgba(18,22,33,0.64)' }}>
-                        <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.18em]" style={{ color: TRADING_VIEW_THEME.muted }}>
-                          <ChevronUp size={12} />
-                          Range High
-                        </div>
-                        <div className="mt-2 text-lg font-semibold tabular-nums" style={{ color: TRADING_VIEW_THEME.text }}>{formatCurrency(chartSummary.high)}</div>
-                      </div>
-                      <div className="rounded-2xl border px-4 py-3" style={{ borderColor: 'rgba(120,123,134,0.18)', background: 'rgba(18,22,33,0.64)' }}>
-                        <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.18em]" style={{ color: TRADING_VIEW_THEME.muted }}>
-                          <ChevronDown size={12} />
-                          Range Low
-                        </div>
-                        <div className="mt-2 text-lg font-semibold tabular-nums" style={{ color: TRADING_VIEW_THEME.text }}>{formatCurrency(chartSummary.low)}</div>
-                      </div>
-                      <div className="rounded-2xl border px-4 py-3" style={{ borderColor: 'rgba(120,123,134,0.18)', background: 'rgba(18,22,33,0.64)' }}>
-                        <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.18em]" style={{ color: TRADING_VIEW_THEME.muted }}>
-                          <Activity size={12} />
-                          Latest Move
-                        </div>
-                        <div className="mt-2 text-lg font-semibold tabular-nums" style={{ color: chartSummary.latestMove >= 0 ? TRADING_VIEW_THEME.up : TRADING_VIEW_THEME.down }}>
-                          {chartSummary.latestMove >= 0 ? '+' : ''}{formatCurrency(chartSummary.latestMove)}
-                        </div>
-                      </div>
-                      <div className="rounded-2xl border px-4 py-3" style={{ borderColor: 'rgba(120,123,134,0.18)', background: 'rgba(18,22,33,0.64)' }}>
-                        <div className="flex items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.18em]" style={{ color: TRADING_VIEW_THEME.muted }}>
-                          <BarChart3 size={12} />
-                          Scale
-                        </div>
-                        <div className="mt-2 text-lg font-semibold tabular-nums" style={{ color: TRADING_VIEW_THEME.text }}>
-                          {scaleMode === 'auto' ? 'Auto' : 'Zero'}
-                        </div>
-                      </div>
+                    <div className="min-w-0">
+                      <h3 className="text-lg font-semibold leading-tight" style={{ color: TRADING_VIEW_THEME.text }}>
+                        {getMetricTitle()}
+                      </h3>
+                      <span className="mt-0.5 block truncate text-sm" style={{ color: TRADING_VIEW_THEME.text, opacity: 0.78 }}>
+                        {getMetricSubtitle()}
+                      </span>
                     </div>
                   </div>
+
+                  <div className="hidden h-9 w-px min-[1180px]:block" style={{ background: 'rgba(120,123,134,0.24)' }} />
+
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-5 gap-y-3 min-[1180px]:flex-nowrap">
+                    <span className="shrink-0 text-[30px] font-semibold leading-none tabular-nums md:text-[34px]" style={{ color: '#f5f7ff' }}>
+                      {formatCurrency(chartSummary.currentValue)}
+                    </span>
+                    {chartSummary.points > 1 && (
+                      <span className="shrink-0 text-lg font-semibold tabular-nums" style={{ color: chartTone }}>
+                        {chartSummary.periodChange >= 0 ? '+' : ''}{formatCurrency(chartSummary.periodChange)}
+                        {' '}
+                        ({chartSummary.periodChange >= 0 ? '+' : ''}{chartSummary.periodChangePercent.toFixed(2)}%)
+                      </span>
+                    )}
+                    <div className="flex min-w-0 items-center gap-2 text-xs font-medium uppercase tracking-[0.16em]" style={{ color: TRADING_VIEW_THEME.text, opacity: 0.82 }}>
+                      <Calendar size={15} className="shrink-0" />
+                      <span className="truncate">
+                        {chartSummary.latestLabel
+                          ? `${chartSummary.latestLabel}${chartSummary.points > 1 ? ` - ${chartSummary.startLabel} to ${chartSummary.latestLabel}` : ''}`
+                          : 'No snapshots yet'}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex shrink-0 items-center gap-3 min-[1180px]:ml-auto">
+                  <div className="relative" ref={scaleMenuRef}>
+                    <button
+                      onClick={() => setShowScaleMenu(!showScaleMenu)}
+                      className="flex h-11 items-center gap-2.5 rounded-2xl border px-4 text-sm font-semibold transition-colors"
+                      style={{
+                        color: showScaleMenu ? TRADING_VIEW_THEME.text : '#f5f7ff',
+                        borderColor: showScaleMenu ? 'rgba(41,98,255,0.42)' : 'rgba(120,123,134,0.26)',
+                        background: showScaleMenu ? 'rgba(41,98,255,0.13)' : 'rgba(15,23,42,0.42)',
+                      }}
+                      title="Chart Settings"
+                    >
+                      <Settings2 size={17} />
+                      Chart Settings
+                    </button>
+
+                    {showScaleMenu && (
+                      <div className="absolute right-0 top-full z-50 mt-3 w-64 rounded-2xl border p-2 shadow-2xl" style={{ background: 'rgba(10,22,36,0.98)', borderColor: TRADING_VIEW_THEME.border }}>
+                          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.2em]" style={{ color: TRADING_VIEW_THEME.muted }}>Display Data</div>
+                          <button
+                            onClick={() => { setChartMetric('portfolio'); setShowScaleMenu(false); }}
+                            className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-colors"
+                            style={{ color: chartMetric === 'portfolio' ? '#2962ff' : '#d1d4dc', background: chartMetric === 'portfolio' ? '#2962ff1a' : 'transparent' }}
+                          >
+                            <span className="flex items-center gap-2"><LineChart size={14}/> Portfolio</span>
+                            {chartMetric === 'portfolio' && <Check size={14}/>}
+                          </button>
+                          <button
+                            onClick={() => { setChartMetric('netWorth'); setShowScaleMenu(false); }}
+                            className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-colors"
+                            style={{ color: chartMetric === 'netWorth' ? '#2962ff' : '#d1d4dc', background: chartMetric === 'netWorth' ? '#2962ff1a' : 'transparent' }}
+                          >
+                            <span className="flex items-center gap-2"><Layers size={14}/> Total Net Worth</span>
+                            {chartMetric === 'netWorth' && <Check size={14}/>}
+                          </button>
+                          <button
+                            onClick={() => { setChartMetric('cash'); setShowScaleMenu(false); }}
+                            className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-colors"
+                            style={{ color: chartMetric === 'cash' ? '#2962ff' : '#d1d4dc', background: chartMetric === 'cash' ? '#2962ff1a' : 'transparent' }}
+                          >
+                            <span className="flex items-center gap-2"><Wallet size={14}/> Cash Equivalents</span>
+                            {chartMetric === 'cash' && <Check size={14}/>}
+                          </button>
+
+                          <div className="my-1" style={{ height: 1, background: '#2a2e39' }} />
+
+                          <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-[0.2em]" style={{ color: TRADING_VIEW_THEME.muted }}>Scale Mode</div>
+                          <button
+                            onClick={() => { setScaleMode('auto'); setShowScaleMenu(false); }}
+                            className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-colors"
+                            style={{ color: scaleMode === 'auto' ? '#2962ff' : '#d1d4dc', background: scaleMode === 'auto' ? '#2962ff1a' : 'transparent' }}
+                          >
+                            <span className="flex items-center gap-2"><Maximize2 size={14}/> Auto Scale</span>
+                            {scaleMode === 'auto' && <Check size={14}/>}
+                          </button>
+                          <button
+                            onClick={() => { setScaleMode('zero'); setShowScaleMenu(false); }}
+                            className="flex w-full items-center justify-between rounded-xl px-3 py-2 text-xs font-medium transition-colors"
+                            style={{ color: scaleMode === 'zero' ? '#2962ff' : '#d1d4dc', background: scaleMode === 'zero' ? '#2962ff1a' : 'transparent' }}
+                          >
+                            <span className="flex items-center gap-2"><Minimize2 size={14}/> Zero-Based</span>
+                            {scaleMode === 'zero' && <Check size={14}/>}
+                          </button>
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsSnapshotExpanded(prev => {
+                        if (prev) setShowScaleMenu(false);
+                        return !prev;
+                      });
+                    }}
+                    className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border transition-colors hover:border-[rgba(41,98,255,0.42)] hover:bg-[rgba(41,98,255,0.08)]"
+                    style={{
+                      color: TRADING_VIEW_THEME.text,
+                      borderColor: 'rgba(120,123,134,0.26)',
+                      background: 'rgba(15,23,42,0.42)',
+                    }}
+                    aria-expanded={isSnapshotExpanded}
+                    aria-label={isSnapshotExpanded ? 'Collapse local snapshot' : 'Expand local snapshot'}
+                  >
+                    {isSnapshotExpanded ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+                  </button>
+                </div>
               </div>
+
           </div>
 
+          {isSnapshotExpanded && (
+          <>
           {/* Chart Area */}
-          <div className="relative px-2 pb-2 pt-3">
-              <div className="pointer-events-none absolute bottom-6 left-6 z-10">
-                <div className="text-[28px] font-black tracking-tight opacity-90" style={{ color: 'rgba(209,212,220,0.18)' }}>
-                  SoloWealth
-                </div>
-                <div className="text-[11px] font-semibold uppercase tracking-[0.18em]" style={{ color: 'rgba(120,123,134,0.42)' }}>
-                  Market-style local history
-                </div>
-              </div>
-              <div className="h-[420px] w-full">
+          <div className="relative px-5 pb-3 pt-5">
+              <div className="h-[560px] w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={chartData} margin={{ top: 10, right: 22, left: 8, bottom: 42 }}>
+                <AreaChart data={chartData} margin={{ top: 20, right: 18, left: 0, bottom: 38 }}>
                     <defs>
                       <linearGradient id="tvAreaFill" x1="0" y1="0" x2="0" y2="1">
                           <stop offset="0%" stopColor={chartGradientTop}/>
-                          <stop offset="72%" stopColor={chartGradientBottom}/>
+                          <stop offset="78%" stopColor={chartGradientBottom}/>
                           <stop offset="100%" stopColor="rgba(0,0,0,0)"/>
                       </linearGradient>
                       <linearGradient id="tvStrokeGlow" x1="0" y1="0" x2="1" y2="0">
@@ -931,33 +1081,33 @@ export const Assets = () => {
                           <stop offset="100%" stopColor={chartTone}/>
                       </linearGradient>
                       <filter id="tvLineGlow" x="-30%" y="-30%" width="160%" height="160%">
-                        <feDropShadow dx="0" dy="0" stdDeviation="4" floodColor={chartTone} floodOpacity="0.28" />
+                        <feDropShadow dx="0" dy="0" stdDeviation="3.5" floodColor={chartTone} floodOpacity="0.32" />
                       </filter>
                     </defs>
                     <CartesianGrid
                       horizontal={true}
                       vertical={true}
                       stroke={TRADING_VIEW_THEME.grid}
-                      strokeOpacity={0.72}
+                      strokeDasharray="4 4"
+                      strokeOpacity={0.64}
                     />
                     <XAxis
-                      dataKey="label"
+                      dataKey="timestamp"
+                      type="number"
+                      scale="time"
+                      domain={['dataMin', 'dataMax']}
+                      tickFormatter={(ts: number) => format(new Date(ts), chartView === 'daily' ? 'MMM d' : chartView === 'monthly' ? 'MMM yy' : 'yyyy')}
                       axisLine={false}
                       tickLine={false}
-                      tick={{ fill: TRADING_VIEW_THEME.muted, fontSize: 11, fontWeight: 500 }}
-                      minTickGap={28}
-                      dy={14}
-                      tickMargin={6}
+                      tick={{ fill: '#d1d4dc', fontSize: 13, fontWeight: 500 }}
+                      minTickGap={22}
+                      dy={18}
+                      tickMargin={8}
                     />
                     <YAxis
-                      orientation="right"
-                      axisLine={false}
-                      tickLine={false}
-                      tick={{ fill: TRADING_VIEW_THEME.muted, fontSize: 11, fontWeight: 500 }}
+                      hide={true}
                       domain={chartYAxisDomain as [number, number]}
                       tickFormatter={formatChartAxisValue}
-                      width={68}
-                      tickMargin={10}
                     />
                     <Tooltip
                       content={<CustomChartTooltip />}
@@ -966,14 +1116,14 @@ export const Assets = () => {
                     <ReferenceLine
                       y={chartSummary.currentValue}
                       stroke={chartTone}
-                      strokeOpacity={0.55}
+                      strokeOpacity={0.7}
                       strokeDasharray="5 5"
                     />
                     <Area
                       type="monotone"
                       dataKey="value"
                       stroke="url(#tvStrokeGlow)"
-                      strokeWidth={2.4}
+                      strokeWidth={3}
                       fill="url(#tvAreaFill)"
                       filter="url(#tvLineGlow)"
                       dot={false}
@@ -984,14 +1134,14 @@ export const Assets = () => {
               </ResponsiveContainer>
               </div>
           </div>
-          <div className="relative z-10 border-t px-6 py-4" style={{ borderColor: 'rgba(120,123,134,0.14)', background: 'rgba(16,21,31,0.68)' }}>
+          <div className="relative z-10 px-6 pb-5 pt-2">
             <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-3">
                 {chartViewOptions.map(option => (
                   <button
                     key={option.value}
                     onClick={() => setChartView(option.value)}
-                    className="rounded-full border px-4 py-2 text-xs font-semibold uppercase tracking-[0.18em] transition-all"
+                    className="rounded-full border px-5 py-2.5 text-sm font-semibold uppercase transition-all"
                     style={chartView === option.value
                       ? {
                           color: '#ffffff',
@@ -1001,8 +1151,8 @@ export const Assets = () => {
                         }
                       : {
                           color: TRADING_VIEW_THEME.muted,
-                          background: 'transparent',
-                          borderColor: 'rgba(120,123,134,0.2)',
+                          background: 'rgba(15,23,42,0.35)',
+                          borderColor: 'rgba(120,123,134,0.22)',
                         }}
                   >
                     {option.shortLabel}
@@ -1010,137 +1160,163 @@ export const Assets = () => {
                 ))}
               </div>
 
-              <div className="flex flex-wrap items-center gap-3 text-xs font-medium" style={{ color: TRADING_VIEW_THEME.muted }}>
-                <div className="flex items-center gap-2">
-                  <Banknote size={13} />
-                  <span>Current: {formatCurrency(chartSummary.currentValue)}</span>
-                </div>
-                <span style={{ color: TRADING_VIEW_THEME.border }}>|</span>
-                <span>{scaleMode === 'auto' ? 'Auto-fit scale' : 'Zero-based scale'}</span>
-                <span style={{ color: TRADING_VIEW_THEME.border }}>|</span>
+              <div className="flex items-center gap-2 text-sm font-medium" style={{ color: TRADING_VIEW_THEME.text, opacity: 0.84 }}>
+                <Settings2 size={16} />
                 <span>{chartSummary.points} snapshots loaded</span>
               </div>
             </div>
           </div>
+          </>
+          )}
       </div>
 
       {/* 3. Redesigned Stock Holdings (Fidelity Style) */}
-      <div className="bg-white rounded-lg shadow-sm border border-slate-200 overflow-hidden relative">
+      <div className="bg-white rounded-lg shadow-sm border border-slate-200 relative">
 
         {/* Table Header Section */}
         <div className="bg-slate-50 border-b border-slate-200 p-4 flex flex-col md:flex-row justify-between items-center gap-4">
-          <div className="flex items-center gap-4">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-4">
             <h3 className="text-lg font-black text-slate-900 tracking-tight">Positions</h3>
-            <div className="flex items-center gap-1 bg-white border border-slate-200 rounded px-2 py-1 shadow-inner">
-              <Search size={14} className="text-slate-400" />
-              <input
-                placeholder="Find symbol"
-                className="text-xs outline-none w-24 bg-transparent"
-                value={stockSearch}
-                onChange={e => setStockSearch(e.target.value)}
-              />
-            </div>
+            {isPositionsSectionExpanded ? (
+              <div className="flex items-center gap-1 bg-white border border-slate-200 rounded px-2 py-1 shadow-inner">
+                <Search size={14} className="text-slate-400" />
+                <input
+                  placeholder="Find symbol"
+                  className="text-xs outline-none w-24 bg-transparent"
+                  value={stockSearch}
+                  onChange={e => setStockSearch(e.target.value)}
+                />
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-3 text-sm">
+                <span className="font-black text-slate-800 tabular-nums">{formatCurrency(totalPositionsValue)}</span>
+                <span className="text-slate-400">•</span>
+                <span className="font-semibold text-slate-500">
+                  {brokerageAccounts?.length || 0} account{(brokerageAccounts?.length || 0) === 1 ? '' : 's'}
+                </span>
+                <span className="text-slate-400">•</span>
+                <span className="font-semibold text-slate-500">
+                  {totalPositionLineItems} line items
+                </span>
+              </div>
+            )}
           </div>
           <div className="flex items-center gap-4">
              <button
-                onClick={updatePrices}
-                disabled={isRefreshing}
-                className="text-xs font-bold text-blue-700 hover:text-blue-900 flex items-center gap-1 transition-colors"
+               type="button"
+               onClick={() => openAccountModal()}
+               className="text-xs font-bold text-emerald-700 hover:text-emerald-900 flex items-center gap-1 transition-colors"
              >
-               <RefreshCw size={14} className={isRefreshing ? 'animate-spin' : ''} />
-               Refresh Prices
+               <Plus size={14} />
+               Add Account
              </button>
              <button
-                onClick={() => {
-                  setTempFilters({ ...activeFilters });
-                  setShowFilterModal(!showFilterModal);
-                }}
-                className={`text-xs font-bold flex items-center gap-1 transition-colors ${showFilterModal ? 'text-blue-900 underline' : 'text-blue-700 hover:text-blue-900'}`}
+               type="button"
+               onClick={handleUpdateSnapshot}
+               className="text-xs font-bold text-purple-700 hover:text-purple-900 flex items-center gap-1 transition-colors"
              >
-               <SlidersHorizontal size={14} /> Customize
+               <Save size={14} />
+               Save Snapshot
+             </button>
+             {isPositionsSectionExpanded && (
+               <>
+                 <button
+                    onClick={updatePrices}
+                    disabled={isRefreshing}
+                    className="text-xs font-bold text-blue-700 hover:text-blue-900 flex items-center gap-1 transition-colors"
+                 >
+                   <RefreshCw size={14} className={isRefreshing ? 'animate-spin' : ''} />
+                   Refresh Prices
+                 </button>
+               </>
+             )}
+             <button
+               type="button"
+               onClick={() => setIsPositionsSectionExpanded(prev => !prev)}
+               className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:border-slate-300 hover:bg-slate-50"
+               aria-expanded={isPositionsSectionExpanded}
+               aria-label={isPositionsSectionExpanded ? 'Collapse positions' : 'Expand positions'}
+             >
+               {isPositionsSectionExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
              </button>
           </div>
         </div>
 
-        {/* Fidelity Filter Modal Implementation */}
-        {showFilterModal && (
-          <div className="absolute right-4 top-14 z-50 w-80 bg-white border border-slate-200 rounded-2xl shadow-2xl p-6 animate-in fade-in zoom-in-95 duration-200">
-             <div className="flex justify-between items-start mb-6">
-                <h4 className="text-2xl font-black text-slate-900 leading-tight">Filter your positions</h4>
-                <button onClick={() => setShowFilterModal(false)} className="text-slate-400 hover:text-slate-600 p-1">
-                   <X size={20} />
+        {showAccountModal && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4">
+            <button
+              type="button"
+              className="absolute inset-0 bg-slate-900/40"
+              aria-label="Close add account dialog"
+              onClick={() => {
+                setShowAccountModal(false);
+                setEditingAccount(null);
+                setAccountForm({ title: '', subtitle: '' });
+              }}
+            />
+            <div className="relative z-10 w-full max-w-md max-h-[calc(100vh-2rem)] overflow-y-auto bg-white border border-slate-200 rounded-2xl shadow-2xl p-6 animate-in fade-in zoom-in-95 duration-200">
+              <div className="flex justify-between items-start mb-6">
+                <h4 className="text-2xl font-black text-slate-900 leading-tight">
+                  {editingAccount?.id ? 'Edit account' : 'Add account'}
+                </h4>
+                <button
+                  onClick={() => {
+                    setShowAccountModal(false);
+                    setEditingAccount(null);
+                    setAccountForm({ title: '', subtitle: '' });
+                  }}
+                  className="text-slate-400 hover:text-slate-600 p-1"
+                >
+                  <X size={20} />
                 </button>
-             </div>
+              </div>
 
-             <div className="space-y-6">
-                {/* Investment Types Section */}
-                <div className="space-y-4">
-                   <h5 className="text-base font-black text-slate-900">Investment types</h5>
-                   <div className="flex flex-wrap gap-x-6 gap-y-2">
-                      <label className="flex items-center gap-2 cursor-pointer group">
-                        <input
-                          type="checkbox"
-                          className="w-5 h-5 rounded border-2 border-slate-900 accent-blue-600 cursor-pointer"
-                          checked={tempFilters.showStocks}
-                          onChange={e => setTempFilters({...tempFilters, showStocks: e.target.checked})}
-                        />
-                        <span className="text-sm font-bold text-slate-800">Stocks</span>
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer group">
-                        <input
-                          type="checkbox"
-                          className="w-5 h-5 rounded border-2 border-slate-900 accent-blue-600 cursor-pointer"
-                          checked={tempFilters.showETFs}
-                          onChange={e => setTempFilters({...tempFilters, showETFs: e.target.checked})}
-                        />
-                        <span className="text-sm font-bold text-slate-800">ETFs</span>
-                      </label>
-                      <label className="flex items-center gap-2 cursor-pointer group">
-                        <input
-                          type="checkbox"
-                          className="w-5 h-5 rounded border-2 border-slate-900 accent-blue-600 cursor-pointer"
-                          checked={tempFilters.showCash}
-                          onChange={e => setTempFilters({...tempFilters, showCash: e.target.checked})}
-                        />
-                        <span className="text-sm font-bold text-slate-800">Cash</span>
-                      </label>
-                   </div>
+              <div className="space-y-4">
+                <div>
+                  <label className="mb-1 block text-xs font-bold uppercase tracking-wide text-slate-500">Account name</label>
+                  <input
+                    placeholder="Individual - TOD"
+                    value={accountForm.title}
+                    onChange={e => setAccountForm({ ...accountForm, title: e.target.value })}
+                    className="w-full bg-slate-50 text-slate-900 border border-slate-200 p-2.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
+                  />
                 </div>
+                <div>
+                  <label className="mb-1 block text-xs font-bold uppercase tracking-wide text-slate-500">Subtitle</label>
+                  <input
+                    placeholder="Roth IRA, Z12345678"
+                    value={accountForm.subtitle}
+                    onChange={e => setAccountForm({ ...accountForm, subtitle: e.target.value })}
+                    className="w-full bg-slate-50 text-slate-900 border border-slate-200 p-2.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
+                  />
+                </div>
+              </div>
 
-                {/* Investment Attributes Section */}
-                <div className="space-y-4">
-                   <h5 className="text-base font-black text-slate-900">Investment attributes</h5>
-                   <label className="flex items-center gap-2 cursor-pointer group">
-                      <input
-                        type="checkbox"
-                        className="w-5 h-5 rounded border-2 border-slate-900 accent-blue-600 cursor-pointer"
-                        checked={tempFilters.largestFive}
-                        onChange={e => setTempFilters({...tempFilters, largestFive: e.target.checked})}
-                      />
-                      <span className="text-sm font-bold text-slate-800">Largest five holdings</span>
-                   </label>
-                </div>
-
-                {/* Modal Buttons */}
-                <div className="flex items-center justify-between pt-4 border-t border-slate-100 mt-2">
-                   <button
-                      onClick={handleResetFilters}
-                      className="text-sm font-black text-slate-900 px-6 py-2.5 border-2 border-slate-900 rounded-full hover:bg-slate-50 transition-colors"
-                   >
-                      Reset all
-                   </button>
-                   <button
-                      onClick={handleApplyFilters}
-                      className="text-sm font-black text-white px-10 py-2.5 bg-[#42800a] rounded-full hover:bg-[#346508] shadow-lg transition-all"
-                   >
-                      Apply
-                   </button>
-                </div>
-             </div>
+              <div className="mt-6 flex items-center justify-end gap-3">
+                <button
+                  onClick={() => {
+                    setShowAccountModal(false);
+                    setEditingAccount(null);
+                    setAccountForm({ title: '', subtitle: '' });
+                  }}
+                  className="text-sm font-bold text-slate-600 px-4 py-2 rounded-lg hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  onClick={handleSaveAccount}
+                  className="text-sm font-black text-white px-6 py-2.5 bg-blue-700 rounded-lg hover:bg-blue-800 shadow-md transition-all"
+                >
+                  {editingAccount?.id ? 'Save account' : 'Add account'}
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
-        <div className="overflow-x-auto">
+        {isPositionsSectionExpanded && (
+        <>
+        <div className="overflow-x-auto border-t border-slate-200">
           <table className="w-full text-left border-collapse table-fixed min-w-[900px]">
             <thead className="bg-slate-50 border-b border-slate-300">
               <tr className="text-[11px] font-bold text-slate-800">
@@ -1204,165 +1380,248 @@ export const Assets = () => {
               </tr>
             </thead>
             <tbody className="text-[11px] divide-y divide-slate-200">
-
-              {/* Account Header Row */}
-              <tr className="bg-slate-100/50 font-bold border-t border-slate-300">
-                <td colSpan={4} className="p-3">
-                   <div className="flex items-center gap-2">
-                      <span className="text-sm font-black text-slate-800">{brokerageAccountTitle}</span>
-                      {brokerageAccountSubtitle && (
-                        <span className="text-slate-400 font-normal">{brokerageAccountSubtitle}</span>
-                      )}
-                   </div>
-                </td>
-                <td className="p-3 text-right text-sm font-black">{formatCurrency(brokerageAccountValue)}</td>
-                <td className="p-3 text-right">100.00%</td>
-                <td colSpan={3} className="p-3"></td>
-              </tr>
-
-              {/* Cash Row - Based on Money Market balance - Respects "Show Cash" filter */}
-              {activeFilters.showCash && (
-                <tr className="hover:bg-slate-50 transition-colors">
-                  <td className="p-3 border-r border-slate-100">
-                    <div className="font-bold text-slate-800">Cash</div>
-                    <div className="text-[9px] text-slate-400 uppercase tracking-tighter">Held in Money Market</div>
-                  </td>
-                  <td className="p-3 border-r border-slate-100 text-right"></td>
-                  <td className="p-3 border-r border-slate-100 text-right"></td>
-                  <td className="p-3 border-r border-slate-100 text-right"></td>
-                  <td className="p-3 border-r border-slate-100 text-right font-bold">{formatCurrency(mmBalance)}</td>
-                  <td className="p-3 border-r border-slate-100 text-right">{brokerageAccountValue > 0 ? ((mmBalance / brokerageAccountValue) * 100).toFixed(2) : 0}%</td>
-                  <td colSpan={3} className="p-3"></td>
-                </tr>
-              )}
-
-              {/* Holdings Rows */}
-              {filteredAndSortedStocks.map((s, idx) => {
-                const currentPrice = s.manualPrice || 0;
-                const value = s.shares * currentPrice;
-                const costBasis = s.costBasis || 0;
-                const totalCost = s.shares * costBasis;
-                const totalGain = s.totalGL || 0;
-                const totalGainPct = s.totalGLPct || 0;
-                const todayGain = s.todayGL || 0;
-                const accountPercent = s.accountPercent || 0;
-                const isEditing = editingStock?.id === s.id;
-
-                const gainColor = (val: number) => val >= 0 ? 'text-[#008800]' : 'text-[#cc0000]';
-                const sign = (val: number) => val >= 0 ? '+' : '';
+              {positionAccountGroups.map(group => {
+                const accountId = group.account.id!;
+                const accountExpanded = isAccountExpanded(accountId);
+                const portfolioShare = totalPositionsValue > 0 ? (group.total / totalPositionsValue) * 100 : 0;
 
                 return (
-                  <tr key={s.id} className={`${idx % 2 === 1 ? 'bg-slate-50/50' : 'bg-white'} hover:bg-blue-50/30 group transition-colors`}>
-                    <td className="p-3 border-r border-slate-200">
-                      <div className="flex flex-col">
-                        <span className="font-black text-[13px] text-slate-900">{s.ticker}</span>
-                        <span className="text-[9px] text-slate-500 font-bold uppercase tracking-tighter">Market Participant Co.</span>
-                      </div>
-                    </td>
-                    <td className="p-3 border-r border-slate-200 text-right">
-                       <div className="font-bold text-slate-800">${currentPrice.toFixed(2)}</div>
-                       <div className={`text-[9px] font-bold ${gainColor(s.todaysChange || 0)}`}>
-                         {sign(s.todaysChange || 0)}{s.todaysChange?.toFixed(2)}
-                       </div>
-                    </td>
-                    <td className="p-3 border-r border-slate-200 text-right">
-                       <div className={`font-bold ${gainColor(todayGain)} ${sortConfig.key === 'todayGL' ? 'bg-yellow-50 px-1 rounded' : ''}`}>
-                         {sign(todayGain)}{formatCurrency(todayGain)}
-                       </div>
-                       <div className={`text-[9px] font-bold ${gainColor(s.todaysChangePercent || 0)} ${sortConfig.key === 'todayGLPct' ? 'bg-yellow-50 px-1 rounded' : ''}`}>
-                         {sign(s.todaysChangePercent || 0)}{s.todaysChangePercent?.toFixed(2)}%
-                       </div>
-                    </td>
-                    <td className="p-3 border-r border-slate-200 text-right">
-                       <div className={`font-bold ${gainColor(totalGain)} ${sortConfig.key === 'totalGL' ? 'bg-yellow-50 px-1 rounded' : ''}`}>
-                         {sign(totalGain)}{formatCurrency(totalGain)}
-                       </div>
-                       <div className={`text-[9px] font-bold ${gainColor(totalGainPct)} ${sortConfig.key === 'totalGLPct' ? 'bg-yellow-50 px-1 rounded' : ''}`}>
-                         {sign(totalGainPct)}{totalGainPct.toFixed(2)}%
-                       </div>
-                    </td>
-                    <td className="p-3 border-r border-slate-200 text-right font-bold text-slate-900">
-                       {formatCurrency(value)}
-                    </td>
-                    <td className="p-3 border-r border-slate-200 text-right text-slate-700">
-                       {accountPercent.toFixed(2)}%
-                    </td>
-                    <td className="p-3 border-r border-slate-200 text-right">
-                       {isEditing ? (
-                         <DecimalInput
-                            className="w-16 bg-white border border-blue-500 rounded p-1 text-right text-[11px] font-black outline-none"
-                            value={editingStock.shares}
-                            maxDecimalPlaces={6}
-                            onChangeValue={shares => setEditingStock({...editingStock, shares})}
-                         />
-                       ) : (
-                         <span className="font-bold text-slate-800">{s.shares}</span>
-                       )}
-                    </td>
-                    <td className="p-3 border-r border-slate-200 text-right">
-                       {isEditing ? (
-                         <DecimalInput
-                            className="w-20 bg-white border border-blue-500 rounded p-1 text-right text-[11px] font-black outline-none"
-                            value={editingStock.cost}
-                            maxDecimalPlaces={2}
-                            onChangeValue={cost => setEditingStock({...editingStock, cost})}
-                         />
-                       ) : (
-                         <div className="flex flex-col">
-                           <span className="font-bold text-slate-800">{formatCurrency(totalCost)}</span>
-                           <span className="text-[9px] text-slate-400 font-bold">{formatCurrency(costBasis)} / Share</span>
-                         </div>
-                       )}
-                    </td>
-                    <td className="p-3">
-                       <div className="flex items-center justify-end">
-                          {/* Row Actions */}
-                          {isEditing ? (
-                            <div className="flex gap-1">
-                               <button
-                                  onClick={async () => {
-                                    const shares = parsePositiveAmount(editingStock.shares);
-                                    const costBasis = parseNonNegativeAmount(editingStock.cost.trim() === '' ? '0' : editingStock.cost);
+                  <React.Fragment key={accountId}>
+                    <tr className="bg-slate-100/50 font-bold border-t border-slate-300 group/account">
+                      <td colSpan={4} className="p-3">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => toggleAccountExpanded(accountId)}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors hover:text-blue-800"
+                            aria-expanded={accountExpanded}
+                            aria-label={accountExpanded ? `Collapse ${group.account.title} positions` : `Expand ${group.account.title} positions`}
+                          >
+                            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-slate-300 bg-white text-slate-500">
+                              {accountExpanded ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                            </span>
+                            <span className="text-sm font-black text-slate-800">{group.account.title}</span>
+                            {group.account.subtitle && (
+                              <span className="truncate text-slate-400 font-normal">{group.account.subtitle}</span>
+                            )}
+                          </button>
+                          <div className="flex shrink-0 items-center gap-1 opacity-0 transition-opacity group-hover/account:opacity-100">
+                            <button
+                              type="button"
+                              onClick={() => openAccountModal(group.account)}
+                              className="rounded p-1 text-blue-600 hover:bg-blue-50"
+                              title="Edit account"
+                            >
+                              <Edit2 size={12} />
+                            </button>
+                            {(brokerageAccounts?.length || 0) > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteAccount(accountId)}
+                                className="rounded p-1 text-red-400 hover:bg-red-50"
+                                title="Delete account"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </td>
+                      <td className="p-3 text-right text-sm font-black">{formatCurrency(group.total)}</td>
+                      <td className="p-3 text-right">{portfolioShare.toFixed(2)}%</td>
+                      <td colSpan={3} className="p-3"></td>
+                    </tr>
 
-                                    if (shares === null || costBasis === null) {
-                                      setStatusMsg({
-                                        type: 'error',
-                                        text: 'Holding edits require a quantity greater than zero and a cost basis that is zero or greater.',
-                                      });
-                                      return;
-                                    }
+                    {accountExpanded && (
+                      <>
+                        {activeFilters.showCash && (
+                          <tr className="hover:bg-slate-50 transition-colors group/cash">
+                            <td className="p-3 border-r border-slate-100">
+                              <div className="font-bold text-slate-800">Cash</div>
+                              <div className="text-[9px] text-slate-400 uppercase tracking-tighter">Held in account</div>
+                            </td>
+                            <td className="p-3 border-r border-slate-100 text-right"></td>
+                            <td className="p-3 border-r border-slate-100 text-right"></td>
+                            <td className="p-3 border-r border-slate-100 text-right"></td>
+                            <td className="p-3 border-r border-slate-100 text-right font-bold">
+                              {editingAccountCash?.accountId === accountId ? (
+                                <DecimalInput
+                                  className="w-28 bg-white border border-blue-500 rounded p-1 text-right text-[11px] font-black outline-none ml-auto"
+                                  value={editingAccountCash.value}
+                                  maxDecimalPlaces={2}
+                                  onChangeValue={value => setEditingAccountCash({ accountId, value })}
+                                />
+                              ) : (
+                                formatCurrency(group.cash)
+                              )}
+                            </td>
+                            <td className="p-3 border-r border-slate-100 text-right">{group.total > 0 ? ((group.cash / group.total) * 100).toFixed(2) : 0}%</td>
+                            <td colSpan={2} className="p-3"></td>
+                            <td className="p-3">
+                              <div className="flex items-center justify-end">
+                                {editingAccountCash?.accountId === accountId ? (
+                                  <div className="flex gap-1">
+                                    <button
+                                      onClick={() => handleSaveAccountCash(accountId)}
+                                      className="text-emerald-600 p-1 hover:bg-emerald-50 rounded"
+                                    >
+                                      <Check size={14} />
+                                    </button>
+                                    <button
+                                      onClick={() => setEditingAccountCash(null)}
+                                      className="text-slate-400 p-1 hover:bg-slate-100 rounded"
+                                    >
+                                      <X size={14} />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="opacity-0 group-hover/cash:opacity-100 flex items-center gap-1 transition-opacity">
+                                    <button
+                                      onClick={() => setEditingAccountCash({
+                                        accountId,
+                                        value: group.cash === 0 ? '' : String(group.cash),
+                                      })}
+                                      className="text-blue-600 p-1 hover:bg-blue-50 rounded"
+                                    >
+                                      <Edit2 size={12} />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
 
-                                    await db.stocks.update(s.id!, {
-                                      shares,
-                                      costBasis,
-                                    });
-                                    setEditingStock(null);
-                                    setStatusMsg({ type: 'success', text: `Updated ${s.ticker}.` });
-                                  }}
-                                  className="text-emerald-600 p-1 hover:bg-emerald-50 rounded"
-                               >
-                                  <Check size={14} />
-                               </button>
-                               <button onClick={() => setEditingStock(null)} className="text-slate-400 p-1 hover:bg-slate-100 rounded">
-                                  <X size={14} />
-                               </button>
-                            </div>
-                          ) : (
-                            <div className="opacity-0 group-hover:opacity-100 flex items-center gap-1 transition-opacity">
-                               <button
-                                  onClick={() => setEditingStock({ id: s.id!, shares: s.shares.toString(), cost: (s.costBasis || 0).toString() })}
-                                  className="text-blue-600 p-1 hover:bg-blue-50 rounded"
-                               >
-                                  <Edit2 size={12} />
-                               </button>
-                               <button onClick={() => db.stocks.delete(s.id!)} className="text-red-400 p-1 hover:bg-red-50 rounded">
-                                  <Trash2 size={12} />
-                               </button>
-                            </div>
-                          )}
-                       </div>
-                    </td>
-                  </tr>
+                        {group.stocks.map((s, idx) => {
+                          const currentPrice = s.manualPrice || 0;
+                          const value = s.value;
+                          const costBasis = s.costBasis || 0;
+                          const totalCost = s.shares * costBasis;
+                          const totalGain = s.totalGL || 0;
+                          const totalGainPct = s.totalGLPct || 0;
+                          const todayGain = s.todayGL || 0;
+                          const accountPercent = s.accountPercent || 0;
+                          const isEditing = editingStock?.id === s.id;
+
+                          const gainColor = (val: number) => val >= 0 ? 'text-[#008800]' : 'text-[#cc0000]';
+                          const sign = (val: number) => val >= 0 ? '+' : '';
+
+                          return (
+                            <tr key={s.id} className={`${idx % 2 === 1 ? 'bg-slate-50/50' : 'bg-white'} hover:bg-blue-50/30 group transition-colors`}>
+                              <td className="p-3 border-r border-slate-200">
+                                <div className="flex flex-col">
+                                  <span className="font-black text-[13px] text-slate-900">{s.ticker}</span>
+                                  <span className="text-[9px] text-slate-500 font-bold uppercase tracking-tighter">Market Participant Co.</span>
+                                </div>
+                              </td>
+                              <td className="p-3 border-r border-slate-200 text-right">
+                                 <div className="font-bold text-slate-800">${currentPrice.toFixed(2)}</div>
+                                 <div className={`text-[9px] font-bold ${gainColor(s.todaysChange || 0)}`}>
+                                   {sign(s.todaysChange || 0)}{s.todaysChange?.toFixed(2)}
+                                 </div>
+                              </td>
+                              <td className="p-3 border-r border-slate-200 text-right">
+                                 <div className={`font-bold ${gainColor(todayGain)} ${sortConfig.key === 'todayGL' ? 'bg-yellow-50 px-1 rounded' : ''}`}>
+                                   {sign(todayGain)}{formatCurrency(todayGain)}
+                                 </div>
+                                 <div className={`text-[9px] font-bold ${gainColor(s.todaysChangePercent || 0)} ${sortConfig.key === 'todayGLPct' ? 'bg-yellow-50 px-1 rounded' : ''}`}>
+                                   {sign(s.todaysChangePercent || 0)}{s.todaysChangePercent?.toFixed(2)}%
+                                 </div>
+                              </td>
+                              <td className="p-3 border-r border-slate-200 text-right">
+                                 <div className={`font-bold ${gainColor(totalGain)} ${sortConfig.key === 'totalGL' ? 'bg-yellow-50 px-1 rounded' : ''}`}>
+                                   {sign(totalGain)}{formatCurrency(totalGain)}
+                                 </div>
+                                 <div className={`text-[9px] font-bold ${gainColor(totalGainPct)} ${sortConfig.key === 'totalGLPct' ? 'bg-yellow-50 px-1 rounded' : ''}`}>
+                                   {sign(totalGainPct)}{totalGainPct.toFixed(2)}%
+                                 </div>
+                              </td>
+                              <td className="p-3 border-r border-slate-200 text-right font-bold text-slate-900">
+                                 {formatCurrency(value)}
+                              </td>
+                              <td className="p-3 border-r border-slate-200 text-right text-slate-700">
+                                 {accountPercent.toFixed(2)}%
+                              </td>
+                              <td className="p-3 border-r border-slate-200 text-right">
+                                 {isEditing ? (
+                                   <DecimalInput
+                                      className="w-16 bg-white border border-blue-500 rounded p-1 text-right text-[11px] font-black outline-none"
+                                      value={editingStock.shares}
+                                      maxDecimalPlaces={6}
+                                      onChangeValue={shares => setEditingStock({...editingStock, shares})}
+                                   />
+                                 ) : (
+                                   <span className="font-bold text-slate-800">{s.shares}</span>
+                                 )}
+                              </td>
+                              <td className="p-3 border-r border-slate-200 text-right">
+                                 {isEditing ? (
+                                   <DecimalInput
+                                      className="w-20 bg-white border border-blue-500 rounded p-1 text-right text-[11px] font-black outline-none"
+                                      value={editingStock.cost}
+                                      maxDecimalPlaces={2}
+                                      onChangeValue={cost => setEditingStock({...editingStock, cost})}
+                                   />
+                                 ) : (
+                                   <div className="flex flex-col">
+                                     <span className="font-bold text-slate-800">{formatCurrency(totalCost)}</span>
+                                     <span className="text-[9px] text-slate-400 font-bold">{formatCurrency(costBasis)} / Share</span>
+                                   </div>
+                                 )}
+                              </td>
+                              <td className="p-3">
+                                 <div className="flex items-center justify-end">
+                                    {isEditing ? (
+                                      <div className="flex gap-1">
+                                         <button
+                                            onClick={async () => {
+                                              const shares = parsePositiveAmount(editingStock.shares);
+                                              const costBasis = parseNonNegativeAmount(editingStock.cost.trim() === '' ? '0' : editingStock.cost);
+
+                                              if (shares === null || costBasis === null) {
+                                                setStatusMsg({
+                                                  type: 'error',
+                                                  text: 'Holding edits require a quantity greater than zero and a cost basis that is zero or greater.',
+                                                });
+                                                return;
+                                              }
+
+                                              await db.stocks.update(s.id!, {
+                                                shares,
+                                                costBasis,
+                                              });
+                                              setEditingStock(null);
+                                              setStatusMsg({ type: 'success', text: `Updated ${s.ticker}.` });
+                                            }}
+                                            className="text-emerald-600 p-1 hover:bg-emerald-50 rounded"
+                                         >
+                                            <Check size={14} />
+                                         </button>
+                                         <button onClick={() => setEditingStock(null)} className="text-slate-400 p-1 hover:bg-slate-100 rounded">
+                                            <X size={14} />
+                                         </button>
+                                      </div>
+                                    ) : (
+                                      <div className="opacity-0 group-hover:opacity-100 flex items-center gap-1 transition-opacity">
+                                         <button
+                                            onClick={() => setEditingStock({ id: s.id!, shares: s.shares.toString(), cost: (s.costBasis || 0).toString() })}
+                                            className="text-blue-600 p-1 hover:bg-blue-50 rounded"
+                                         >
+                                            <Edit2 size={12} />
+                                         </button>
+                                         <button onClick={() => db.stocks.delete(s.id!)} className="text-red-400 p-1 hover:bg-red-50 rounded">
+                                            <Trash2 size={12} />
+                                         </button>
+                                      </div>
+                                    )}
+                                 </div>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </>
+                    )}
+                  </React.Fragment>
                 );
               })}
             </tbody>
@@ -1373,7 +1632,16 @@ export const Assets = () => {
         <div className="p-4 bg-slate-100 border-t border-slate-300">
            <div className="flex flex-wrap items-center gap-4">
               <span className="text-[11px] font-black text-slate-600 uppercase">Trade/Add Holding:</span>
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
+                 <select
+                   className="min-w-[160px] bg-white border border-slate-300 p-1.5 rounded text-[11px] font-bold outline-none focus:ring-1 focus:ring-blue-500 shadow-inner"
+                   value={newStockAccountId}
+                   onChange={e => setNewStockAccountId(Number(e.target.value))}
+                 >
+                   {brokerageAccounts?.map(account => (
+                     <option key={account.id} value={account.id}>{account.title}</option>
+                   ))}
+                 </select>
                  <input
                     placeholder="Symbol"
                     className="w-24 bg-white border border-slate-300 p-1.5 rounded text-[11px] font-bold uppercase outline-none focus:ring-1 focus:ring-blue-500 shadow-inner"
@@ -1388,7 +1656,7 @@ export const Assets = () => {
                     onChangeValue={shares => setNewStock({...newStock, shares})}
                  />
                  <DecimalInput
-                    placeholder="Cost basis"
+                    placeholder="Avg. Cost"
                     className="w-24 bg-white border border-slate-300 p-1.5 rounded text-[11px] font-bold outline-none focus:ring-1 focus:ring-blue-500 shadow-inner"
                     value={newStock.cost}
                     maxDecimalPlaces={2}
@@ -1403,16 +1671,40 @@ export const Assets = () => {
               </div>
            </div>
         </div>
+        </>
+        )}
       </div>
 
       {/* 4. Physical Inventory */}
-      <div className="bg-white rounded-lg shadow-sm border border-slate-200 overflow-hidden">
-        <div className="p-4 bg-slate-50 border-b border-slate-200">
-           <h3 className="text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
-             <Car size={18} className="text-purple-600"/> Physical Inventory
-           </h3>
+      <div className="bg-white rounded-lg shadow-sm border border-slate-200">
+        <div className="p-4 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-4">
+           <div className="flex min-w-0 flex-wrap items-center gap-3">
+             <h3 className="text-lg font-black text-slate-900 tracking-tight flex items-center gap-2">
+               <Car size={18} className="text-purple-600"/> Physical Inventory
+             </h3>
+             {!isPhysicalInventoryExpanded && (
+               <>
+                 <span className="font-black text-slate-800 tabular-nums">{formatCurrency(assetSummary.totalValue)}</span>
+                 <span className="text-slate-400">•</span>
+                 <span className="font-semibold text-slate-500">
+                   {assetSummary.count} item{assetSummary.count === 1 ? '' : 's'}
+                 </span>
+               </>
+             )}
+           </div>
+           <button
+             type="button"
+             onClick={() => setIsPhysicalInventoryExpanded(prev => !prev)}
+             className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-600 transition-colors hover:border-slate-300 hover:bg-slate-50"
+             aria-expanded={isPhysicalInventoryExpanded}
+             aria-label={isPhysicalInventoryExpanded ? 'Collapse physical inventory' : 'Expand physical inventory'}
+           >
+             {isPhysicalInventoryExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+           </button>
         </div>
 
+        {isPhysicalInventoryExpanded && (
+        <>
         {/* Add Asset Form */}
         <div className="p-4 bg-slate-50/50 border-b border-slate-200">
            <div className="grid grid-cols-1 md:grid-cols-5 gap-3">
@@ -1513,17 +1805,9 @@ export const Assets = () => {
               </div>
            ))}
         </div>
+        </>
+        )}
       </div>
-
-       {/* Floating Snapshot Action */}
-       <div className="fixed bottom-8 right-8 z-40">
-          <button
-            onClick={handleUpdateSnapshot}
-            className="bg-[#008800] text-white px-6 py-4 rounded-2xl font-black text-sm shadow-2xl hover:bg-green-800 hover:scale-105 active:scale-95 transition-all flex items-center gap-3 backdrop-blur-sm bg-opacity-95 ring-4 ring-white"
-          >
-             <Save size={18} /> Daily Net Worth Snapshot
-          </button>
-       </div>
 
     </div>
   );

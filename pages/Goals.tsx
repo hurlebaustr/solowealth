@@ -6,6 +6,7 @@ import { formatCurrency, formatDate } from '../utils/formatters';
 import { Target, Plus, TrendingUp, Calendar, Trash2, Edit2, X, PiggyBank, Trophy, Info, ExternalLink } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { getInformationalGoalSummary, getTotalLiquidFunds } from '../utils/goals';
+import { getBrokerageAccountCashTotal } from '../utils/brokerageAccounts';
 import { parsePositiveAmount } from '../utils/validation';
 import { DecimalInput } from '../components/DecimalInput';
 
@@ -23,9 +24,10 @@ export const Goals = () => {
 
   const goals = useLiveQuery(() => db.savingsGoals.toArray());
   const settings = useLiveQuery(() => db.settings.orderBy('id').first());
+  const brokerageAccounts = useLiveQuery(() => db.brokerageAccounts.toArray());
 
   // Calculate total liquid funds from Assets/Settings
-  const totalLiquid = getTotalLiquidFunds(settings);
+  const totalLiquid = getTotalLiquidFunds(settings, getBrokerageAccountCashTotal(brokerageAccounts));
 
   const colors = [
     { name: 'Blue', class: 'bg-blue-500' },
@@ -105,7 +107,7 @@ export const Goals = () => {
                <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1">
                  Total Liquid Savings
                  {/* Fix: Moved title from Info icon to a wrapping span to avoid TS error as lucide icons don't support title prop directly */}
-                 <span title="Sum of Cash, Checking, Money Market, and Emergency Fund balances" className="inline-flex"><Info size={10} /></span>
+                 <span title="Sum of Cash, Checking, Emergency Fund, and brokerage account cash balances" className="inline-flex"><Info size={10} /></span>
                </div>
                <div className="text-lg font-bold text-slate-900 leading-tight">
                  {formatCurrency(totalLiquid)}

@@ -4,15 +4,19 @@ import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/index';
 import { formatCurrency, formatDate, getCurrentMonthKey, getTodayDateKey } from '../utils/formatters';
 import { parsePositiveAmount } from '../utils/validation';
+import { getExpenseMonthRange } from '../utils/expenseInsights';
 import {
-  Trash2, Edit2, Plus, X, Search, Calendar,
+  Trash2, Edit2, Plus, X, Search,
   ArrowUpDown, TrendingUp, Building2, Briefcase,
-  Wallet, DollarSign, Clock, Info, CheckCircle2,
+  Wallet, DollarSign, Info, CheckCircle2,
   LineChart, Banknote, Landmark
 } from 'lucide-react';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { DecimalInput } from '../components/DecimalInput';
-import { startOfMonth, endOfMonth, format } from 'date-fns';
+import { MonthPicker } from '../components/MonthPicker';
+
+const incomeFieldInputClass =
+  'w-full bg-slate-50 border border-slate-200 rounded-xl p-3 pr-10 text-sm font-bold focus:ring-2 focus:ring-emerald-500 outline-none transition-all';
 
 export const Income = () => {
   const [isEditing, setIsEditing] = useState<number | null>(null);
@@ -26,11 +30,14 @@ export const Income = () => {
     description: ''
   });
 
-  const [dateRange, setDateRange] = useState({
-    start: format(startOfMonth(new Date()), 'yyyy-MM-dd'),
-    end: format(endOfMonth(new Date()), 'yyyy-MM-dd')
-  });
   const [quickMonth, setQuickMonth] = useState(getCurrentMonthKey());
+  const [dateRange, setDateRange] = useState(() => {
+    const monthRange = getExpenseMonthRange(getCurrentMonthKey());
+    return {
+      start: monthRange.start,
+      end: monthRange.end
+    };
+  });
   const [sourceSearch, setSourceSearch] = useState('');
   const [sortConfig, setSortConfig] = useState<{ key: string, direction: 'asc' | 'desc' }>({
     key: 'date',
@@ -46,14 +53,15 @@ export const Income = () => {
 
   useEffect(() => {
      if (quickMonth) {
-        const [y, m] = quickMonth.split('-').map(Number);
-        const date = new Date(y, m - 1, 1);
+        const monthRange = getExpenseMonthRange(quickMonth);
         setDateRange({
-           start: format(startOfMonth(date), 'yyyy-MM-dd'),
-           end: format(endOfMonth(date), 'yyyy-MM-dd')
+           start: monthRange.start,
+           end: monthRange.end
         });
      }
   }, [quickMonth]);
+
+  const monthRange = useMemo(() => getExpenseMonthRange(quickMonth), [quickMonth]);
 
   const incomes = useLiveQuery(async () => {
     let results = await db.income.where('date').between(dateRange.start, dateRange.end, true, true).toArray();
@@ -181,13 +189,15 @@ export const Income = () => {
         <div className="p-6 border-b border-slate-50 flex flex-col md:flex-row justify-between items-start md:items-center gap-6">
            <div>
               <h2 className="text-2xl font-black text-slate-800 tracking-tight">Income Stream</h2>
-              <p className="text-slate-500 text-sm font-medium">Tracking all financial inflows for {quickMonth}.</p>
+              <p className="text-slate-500 text-sm font-medium">Monitoring {monthRange.label} from {dateRange.start} to {dateRange.end}.</p>
            </div>
 
-           <div className="bg-emerald-50 px-4 py-2 rounded-xl border border-emerald-100 flex items-center gap-2">
-              <div className="w-2 h-2 bg-emerald-500 rounded-full animate-pulse" />
-              <span className="text-xs font-black text-emerald-700 uppercase tracking-widest">Active Revenue Monitoring</span>
-           </div>
+           <MonthPicker
+             value={quickMonth}
+             onChange={setQuickMonth}
+             ariaLabel="Select income month and year"
+             accentClassName="hover:text-emerald-600"
+           />
         </div>
 
         <div className="grid grid-cols-2 lg:grid-cols-4 divide-x divide-slate-50 bg-slate-50/30">
@@ -225,15 +235,14 @@ export const Income = () => {
 
               <form onSubmit={handleSubmit} className="p-6 space-y-5">
                  <div className="space-y-4">
-                    <div className="relative">
+                    <div>
                        <input
                          type="date"
                          required
-                         className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-sm font-bold focus:ring-2 focus:ring-emerald-500 outline-none transition-all"
+                         className={`aligned-date-input ${incomeFieldInputClass}`}
                          value={formData.date}
                          onChange={e => setFormData({...formData, date: e.target.value})}
                        />
-                       <Clock size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-300 pointer-events-none" />
                     </div>
 
                     <div className="relative">
@@ -241,11 +250,13 @@ export const Income = () => {
                          placeholder="Revenue Source (e.g. Salary)"
                          list="source-list"
                          required
-                         className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-sm font-bold focus:ring-2 focus:ring-emerald-500 outline-none transition-all"
+                         className={`hide-datalist-indicator ${incomeFieldInputClass}`}
                          value={formData.sourceName}
                          onChange={e => setFormData({...formData, sourceName: e.target.value})}
                        />
-                       <Landmark size={16} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-300 pointer-events-none" />
+                       <span className="field-trailing-icon text-slate-300">
+                         <Landmark size={16} />
+                       </span>
                        <datalist id="source-list">{sources?.map((s: any) => <option key={s} value={s} />)}</datalist>
                     </div>
 
@@ -254,11 +265,11 @@ export const Income = () => {
                          placeholder="0.00"
                          maxDecimalPlaces={2}
                          required
-                         className="w-full bg-slate-50 border border-slate-200 rounded-xl p-3 text-lg font-black focus:ring-2 focus:ring-emerald-500 outline-none transition-all"
+                         className={`${incomeFieldInputClass} text-lg font-black`}
                          value={formData.amount}
                          onChangeValue={amount => setFormData({...formData, amount})}
                        />
-                       <span className="absolute right-3 top-1/2 -translate-y-1/2 text-emerald-300 font-black">$</span>
+                       <span className="field-trailing-icon text-sm font-black text-emerald-300">$</span>
                     </div>
 
                     <textarea
@@ -294,24 +305,6 @@ export const Income = () => {
                    value={sourceSearch}
                    onChange={e => setSourceSearch(e.target.value)}
                  />
-              </div>
-
-              {/* Month Picker Trigger Improvement */}
-              <div className="flex items-center gap-2 bg-slate-50 p-1 border border-slate-200 rounded-xl">
-                <div className="relative">
-                   <input
-                     type="month"
-                     value={quickMonth}
-                     onChange={e => setQuickMonth(e.target.value)}
-                     className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-20"
-                   />
-                   <div className="p-2 bg-white rounded-lg shadow-sm border border-slate-100 text-slate-900 hover:text-emerald-600 transition-all">
-                      <Calendar size={14} />
-                   </div>
-                </div>
-                <div className="pr-3 pl-1 text-[11px] font-black text-slate-900 uppercase tracking-tighter">
-                   {quickMonth}
-                </div>
               </div>
 
               <button

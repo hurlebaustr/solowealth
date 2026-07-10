@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { resolveBudgetLimit } from '../utils/budgets';
+import {
+  getLifeBudgetPlanTotal,
+  getLifeBudgetPlanTotalByKind,
+  LIFE_BUDGET_PLAN,
+  resolveBudgetLimit,
+} from '../utils/budgets';
 import { getInformationalGoalSummary, getTotalLiquidFunds } from '../utils/goals';
 
 describe('budget resolution', () => {
@@ -21,16 +26,40 @@ describe('budget resolution', () => {
   });
 });
 
+describe('life budget plan', () => {
+  it('keeps the monthly planning table as the budget source of truth', () => {
+    expect(LIFE_BUDGET_PLAN.map(item => [item.category, item.monthlyTarget])).toEqual([
+      ['Rent', 1100],
+      ['Utilities / internet / water estimate', 175],
+      ['Food: dinners, weekends, days off', 350],
+      ['Gas', 150],
+      ['Truck maintenance fund', 150],
+      ['Car insurance sinking fund', 42],
+      ['Subscriptions', 34.9],
+      ['Household / toiletries / random needs', 150],
+      ['Fun money / dates / eating out', 400],
+      ['Roth IRA', 550],
+      ['Extra investing / house savings / brokerage', 550],
+      ['Emergency fund / cash buffer', 350],
+      ['Leftover cushion', 300],
+    ]);
+
+    expect(getLifeBudgetPlanTotal()).toBe(4301.9);
+    expect(getLifeBudgetPlanTotalByKind('expense')).toBe(2359.9);
+    expect(getLifeBudgetPlanTotalByKind('saving')).toBe(1642);
+    expect(getLifeBudgetPlanTotalByKind('cushion')).toBe(300);
+  });
+});
+
 describe('goal helpers', () => {
   it('includes the emergency fund in total liquid funds and keeps goals informational', () => {
     const liquidFunds = getTotalLiquidFunds({
       id: 1,
       cashBalance: 100,
       checkingBalance: 200,
-      moneyMarketBalance: 300,
       emergencyFundBalance: 400,
       currency: 'USD',
-    });
+    }, 300);
 
     expect(liquidFunds).toBe(1000);
 

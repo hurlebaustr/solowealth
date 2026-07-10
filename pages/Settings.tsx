@@ -1,5 +1,6 @@
 
 import React, { useState, useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/index';
 import { jsPDF } from 'jspdf';
@@ -26,19 +27,28 @@ import {
   CheckCircle,
   FileText,
   SlidersHorizontal,
+  FolderCheck,
+  FolderOpen,
+  Sun,
+  Moon,
 } from 'lucide-react';
 import { ConfirmModal } from '../components/ConfirmModal';
+import { ensureBrokerageAccounts } from '../utils/brokerageAccounts';
+import { useAutosaveState } from '../hooks/useAutosaveState';
+import { useTheme } from '../hooks/useTheme';
 import {
-  DEFAULT_BROKERAGE_ACCOUNT_SUBTITLE,
-  DEFAULT_BROKERAGE_ACCOUNT_TITLE,
-} from '../utils/personalization';
+  AUTOSAVE_FILENAME,
+  disableAutosave,
+  enableAutosave,
+  resumeAutosave,
+  saveAutosaveBackupNow,
+} from '../services/autosaveService';
+import { format } from 'date-fns';
 
 const MAX_BACKUP_FILE_BYTES = 5 * 1024 * 1024;
 
 export const Settings = () => {
   const [apiKeyInput, setApiKeyInput] = useState('');
-  const [brokerageTitleInput, setBrokerageTitleInput] = useState(DEFAULT_BROKERAGE_ACCOUNT_TITLE);
-  const [brokerageSubtitleInput, setBrokerageSubtitleInput] = useState(DEFAULT_BROKERAGE_ACCOUNT_SUBTITLE);
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [pendingImport, setPendingImport] = useState<PreparedBackupImport | null>(null);
   const [pendingImportFilename, setPendingImportFilename] = useState('');
@@ -46,6 +56,9 @@ export const Settings = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const settings = useLiveQuery(() => db.settings.orderBy('id').first());
+  const brokerageAccounts = useLiveQuery(() => db.brokerageAccounts.orderBy('sortOrder').toArray());
+  const autosave = useAutosaveState();
+  const { theme, setTheme } = useTheme();
 
   // Database stats for the diagnostic view
   const stats = useLiveQuery(async () => {
@@ -60,8 +73,6 @@ export const Settings = () => {
 
   useEffect(() => {
     setApiKeyInput(settings?.stockApiKey || '');
-    setBrokerageTitleInput(settings?.brokerageAccountTitle || DEFAULT_BROKERAGE_ACCOUNT_TITLE);
-    setBrokerageSubtitleInput(settings?.brokerageAccountSubtitle || DEFAULT_BROKERAGE_ACCOUNT_SUBTITLE);
   }, [settings]);
 
   useEffect(() => {
@@ -76,16 +87,6 @@ export const Settings = () => {
       await db.settings.update(settings.id!, { stockApiKey: apiKeyInput });
       setStatus({ type: 'success', msg: "API Key saved!" });
     }
-  };
-
-  const saveBrokerageLabels = async () => {
-    if (!settings) return;
-
-    await db.settings.update(settings.id!, {
-      brokerageAccountTitle: brokerageTitleInput.trim() || DEFAULT_BROKERAGE_ACCOUNT_TITLE,
-      brokerageAccountSubtitle: brokerageSubtitleInput.trim() || DEFAULT_BROKERAGE_ACCOUNT_SUBTITLE,
-    });
-    setStatus({ type: 'success', msg: 'Brokerage labels saved!' });
   };
 
   // --- FULL SYSTEM EXPORT (Migration Solution) ---
@@ -134,6 +135,7 @@ export const Settings = () => {
       const safetyBackup = await exportDatabaseBackup(db);
       downloadJsonFile(createDatedBackupFilename('solowealth_pre_restore_backup'), safetyBackup);
       await restoreDatabaseFromBackup(db, pendingImport);
+      await ensureBrokerageAccounts();
 
       setImportModalOpen(false);
       setPendingImport(null);
@@ -144,6 +146,32 @@ export const Settings = () => {
       console.error(err);
       setStatus({ type: 'error', msg: "Restoration failed. Your current local data was left unchanged." });
     }
+  };
+
+  const handleEnableAutosave = async () => {
+    const enabled = await enableAutosave();
+    if (enabled) {
+      setStatus({ type: 'success', msg: 'Autosave enabled! Backups now write automatically.' });
+    }
+  };
+
+  const handleResumeAutosave = async () => {
+    const resumed = await resumeAutosave();
+    if (resumed) {
+      setStatus({ type: 'success', msg: 'Autosave resumed.' });
+    }
+  };
+
+  const handleDisableAutosave = async () => {
+    await disableAutosave();
+    setStatus({ type: 'success', msg: 'Autosave turned off.' });
+  };
+
+  const handleSaveNow = async () => {
+    const saved = await saveAutosaveBackupNow();
+    setStatus(saved
+      ? { type: 'success', msg: 'Backup written to your autosave folder.' }
+      : { type: 'error', msg: 'Could not write the backup. Check the autosave status below.' });
   };
 
   const exportCSV = async () => {
@@ -308,10 +336,151 @@ export const Settings = () => {
                </div>
             </div>
           </div>
+
+          {/* Automatic Backups */}
+          <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-100">
+            <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
+              <FolderCheck size={20} className="text-emerald-600" />
+              Automatic Backups
+            </h3>
+
+            {autosave.status === 'unsupported' && (
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Automatic backups need the File System Access API, which this browser does not support.
+                Open SoloWealth in <span className="font-semibold">Chrome</span> or <span className="font-semibold">Edge</span> to enable autosave.
+              </p>
+            )}
+
+            {autosave.status === 'off' && (
+              <>
+                <p className="text-sm text-slate-600 mb-4 leading-relaxed">
+                  Pick a backup folder once (for example <span className="font-semibold">solowealth_Export_File</span> in your OneDrive) and SoloWealth will
+                  rewrite <span className="font-semibold">{AUTOSAVE_FILENAME}</span> there automatically every time your data changes.
+                </p>
+                <button
+                  onClick={handleEnableAutosave}
+                  className="w-full flex items-center justify-center gap-2 p-3 bg-emerald-600 text-white rounded-xl hover:bg-emerald-700 transition-colors font-bold text-sm shadow-sm"
+                >
+                  <FolderOpen size={18} /> Choose Backup Folder
+                </button>
+              </>
+            )}
+
+            {autosave.status === 'permission-needed' && (
+              <>
+                <p className="text-sm text-amber-800 bg-amber-50 border border-amber-100 rounded-lg p-3 mb-4">
+                  Autosave is paused. The browser needs a quick confirmation to keep writing backups
+                  {autosave.folderName ? ` to "${autosave.folderName}"` : ''}.
+                </p>
+                <button
+                  onClick={handleResumeAutosave}
+                  className="w-full flex items-center justify-center gap-2 p-3 bg-amber-600 text-white rounded-xl hover:bg-amber-700 transition-colors font-bold text-sm shadow-sm"
+                >
+                  Resume Autosave
+                </button>
+              </>
+            )}
+
+            {autosave.status === 'error' && (
+              <>
+                <p className="text-sm text-rose-700 bg-rose-50 border border-rose-100 rounded-lg p-3 mb-4">
+                  Autosave hit a problem{autosave.errorMessage ? `: ${autosave.errorMessage}` : '.'}
+                </p>
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    onClick={handleSaveNow}
+                    className="flex items-center justify-center gap-2 p-3 bg-slate-900 text-white rounded-xl hover:bg-slate-800 transition-colors font-bold text-sm"
+                  >
+                    Retry Save
+                  </button>
+                  <button
+                    onClick={handleEnableAutosave}
+                    className="flex items-center justify-center gap-2 p-3 border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors font-bold text-sm text-slate-700"
+                  >
+                    Pick New Folder
+                  </button>
+                </div>
+              </>
+            )}
+
+            {autosave.status === 'active' && (
+              <>
+                <div className="flex items-center gap-3 rounded-lg border border-emerald-100 bg-emerald-50 p-3 mb-4">
+                  <span className="relative flex h-2.5 w-2.5 shrink-0">
+                    <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-75"></span>
+                    <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-emerald-500"></span>
+                  </span>
+                  <div className="text-sm">
+                    <span className="font-bold text-emerald-800">Autosave is on.</span>{' '}
+                    <span className="text-emerald-700">
+                      Writing {AUTOSAVE_FILENAME}
+                      {autosave.folderName ? ` to "${autosave.folderName}"` : ''}
+                      {autosave.lastSavedAt ? ` — last saved ${format(new Date(autosave.lastSavedAt), 'MMM d, h:mm a')}` : ''}.
+                    </span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-3">
+                  <button
+                    onClick={handleSaveNow}
+                    className="flex items-center justify-center gap-2 p-3 bg-slate-900 text-white rounded-xl hover:bg-slate-800 transition-colors font-bold text-sm"
+                  >
+                    <Save size={16} /> Save Now
+                  </button>
+                  <button
+                    onClick={handleEnableAutosave}
+                    className="flex items-center justify-center gap-2 p-3 border border-slate-200 rounded-xl hover:bg-slate-50 transition-colors font-bold text-sm text-slate-700"
+                  >
+                    Change Folder
+                  </button>
+                  <button
+                    onClick={handleDisableAutosave}
+                    className="flex items-center justify-center gap-2 p-3 border border-rose-200 text-rose-600 rounded-xl hover:bg-rose-50 transition-colors font-bold text-sm"
+                  >
+                    Turn Off
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
 
         {/* Right Column: Integration & Reporting */}
         <div className="space-y-6">
+          {/* Appearance */}
+          <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-100">
+            <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
+              <Moon size={20} className="text-slate-600" />
+              Appearance
+            </h3>
+            <p className="text-sm text-slate-600 mb-4">
+              Choose a theme for the app. Dark mode is easier on your eyes in low light.
+            </p>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                onClick={() => setTheme('light')}
+                aria-pressed={theme === 'light'}
+                className={`flex items-center justify-center gap-2 p-3 rounded-xl border font-bold text-sm transition-colors ${
+                  theme === 'light'
+                    ? 'border-blue-500 bg-blue-50 text-blue-700'
+                    : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Sun size={18} /> Light
+              </button>
+              <button
+                onClick={() => setTheme('dark')}
+                aria-pressed={theme === 'dark'}
+                className={`flex items-center justify-center gap-2 p-3 rounded-xl border font-bold text-sm transition-colors ${
+                  theme === 'dark'
+                    ? 'border-blue-500 bg-blue-50 text-blue-700'
+                    : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Moon size={18} /> Dark
+              </button>
+            </div>
+          </div>
+
           {/* API Key */}
           <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-100">
             <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
@@ -338,32 +507,29 @@ export const Settings = () => {
           <div className="bg-white p-6 rounded-xl shadow-sm border border-slate-100">
             <h3 className="text-lg font-bold mb-4 flex items-center gap-2">
               <SlidersHorizontal size={20} className="text-indigo-600" />
-              Personalization
+              Brokerage Accounts
             </h3>
             <p className="text-sm text-slate-600 mb-4">
-              These labels are used on the Assets page for your brokerage account header only.
+              Add and edit accounts like Individual, Roth IRA, or 401(k) from the Positions section on Assets & Net Worth.
             </p>
-            <div className="space-y-3">
-              <input
-                type="text"
-                placeholder="Brokerage account title"
-                value={brokerageTitleInput}
-                onChange={(e) => setBrokerageTitleInput(e.target.value)}
-                className="w-full bg-slate-50 text-slate-900 border border-slate-200 p-2.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
-              />
-              <input
-                type="text"
-                placeholder="Optional brokerage subtitle"
-                value={brokerageSubtitleInput}
-                onChange={(e) => setBrokerageSubtitleInput(e.target.value)}
-                className="w-full bg-slate-50 text-slate-900 border border-slate-200 p-2.5 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm"
-              />
-            </div>
-            <div className="mt-4">
-              <button onClick={saveBrokerageLabels} className="bg-slate-900 text-white px-4 py-2.5 rounded-lg hover:bg-slate-800 flex items-center gap-2 transition-all shadow-sm">
-                <Save size={18} /> Save Labels
-              </button>
-            </div>
+            {brokerageAccounts && brokerageAccounts.length > 0 && (
+              <div className="mb-4 space-y-2">
+                {brokerageAccounts.map(account => (
+                  <div key={account.id} className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+                    <div className="text-sm font-bold text-slate-800">{account.title}</div>
+                    {account.subtitle && (
+                      <div className="text-xs text-slate-500">{account.subtitle}</div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            <Link
+              to="/assets"
+              className="inline-flex items-center gap-2 bg-slate-900 text-white px-4 py-2.5 rounded-lg hover:bg-slate-800 transition-all shadow-sm text-sm font-bold"
+            >
+              Manage on Assets Page
+            </Link>
           </div>
 
           {/* Reporting */}

@@ -72,7 +72,17 @@ export interface Stock {
   manualPrice?: number;
   todaysChange?: number; // Daily change ($)
   todaysChangePercent?: number; // Daily change (%)
+  accountId?: number;
   updatedAt: string;
+}
+
+export interface BrokerageAccount {
+  id?: number;
+  title: string;
+  subtitle?: string;
+  cashBalance?: number;
+  sortOrder?: number;
+  createdAt: string;
 }
 
 export interface Asset {

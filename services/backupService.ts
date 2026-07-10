@@ -8,6 +8,7 @@ const OPTIONAL_BACKUP_TABLES = [
   'budgetLimits',
   'recurringRules',
   'stocks',
+  'brokerageAccounts',
   'assets',
   'savingsGoals',
   'netWorthSnapshots',

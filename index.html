@@ -6,6 +6,14 @@
     <title>SoloWealth | Local Budgeting</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="stylesheet" href="/index.css">
+    <script>
+      // Apply the saved theme before first paint to avoid a light-mode flash.
+      try {
+        if (localStorage.getItem('solowealth-theme') === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    </script>
   </head>
   <body class="bg-gray-50 text-slate-900 antialiased">
     <div id="root"></div>

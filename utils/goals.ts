@@ -1,14 +1,17 @@
 import { differenceInMonths } from 'date-fns';
 import { AppSettings, SavingsGoal } from '../types';
 
-export const getTotalLiquidFunds = (settings?: AppSettings): number => {
-  if (!settings) return 0;
+export const getTotalLiquidFunds = (
+  settings?: AppSettings,
+  brokerageAccountCash = 0
+): number => {
+  if (!settings) return brokerageAccountCash;
 
   return (
     (settings.cashBalance || 0) +
     (settings.checkingBalance || 0) +
-    (settings.moneyMarketBalance || 0) +
-    (settings.emergencyFundBalance || 0)
+    (settings.emergencyFundBalance || 0) +
+    brokerageAccountCash
   );
 };
 

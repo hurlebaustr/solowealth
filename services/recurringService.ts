@@ -20,6 +20,36 @@ const getMonthDateForRecurringRule = (rule: RecurringRule, currentMonthKey: stri
   return new Date(targetYear, targetMonth, targetDay);
 };
 
+export interface RecurringExpenseRuleUpdate {
+  name: string;
+  amount: number;
+  categoryId: number;
+  merchantName: string;
+  paymentMethod: string;
+  startDate: string;
+}
+
+export const updateRecurringExpenseRuleForDb = async (
+  database: SoloWealthDB,
+  ruleId: number,
+  update: RecurringExpenseRuleUpdate
+) => {
+  const updatedCount = await database.recurringRules.update(ruleId, {
+    type: 'expense',
+    name: update.name,
+    amount: update.amount,
+    categoryId: update.categoryId,
+    merchantName: update.merchantName,
+    paymentMethod: update.paymentMethod,
+    dayOfMonth: 1,
+    startDate: update.startDate,
+  });
+
+  if (updatedCount === 0) {
+    throw new Error('Recurring rule not found.');
+  }
+};
+
 export const processRecurringTransactionsForDb = async (database: SoloWealthDB, currentMonthKey: string) => {
   const rules = await database.recurringRules.filter(rule => rule.enabled).toArray();
 
@@ -113,4 +143,8 @@ export const processRecurringTransactionsForDb = async (database: SoloWealthDB, 
 
 export const processRecurringTransactions = async (currentMonthKey: string) => {
   await processRecurringTransactionsForDb(db, currentMonthKey);
+};
+
+export const updateRecurringExpenseRule = async (ruleId: number, update: RecurringExpenseRuleUpdate) => {
+  await updateRecurringExpenseRuleForDb(db, ruleId, update);
 };

@@ -1,7 +1,10 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
 import { SoloWealthDB } from '../db';
-import { processRecurringTransactionsForDb } from '../services/recurringService';
+import {
+  processRecurringTransactionsForDb,
+  updateRecurringExpenseRuleForDb,
+} from '../services/recurringService';
 
 const createTestDb = async (name: string) => {
   const database = new SoloWealthDB(name);
@@ -97,6 +100,49 @@ describe('processRecurringTransactionsForDb', () => {
       expect(expenses).toHaveLength(1);
       expect(logs).toHaveLength(1);
       expect(logs[0].instanceKey).toBe(`${ruleId}-2026-03`);
+    } finally {
+      await database.delete();
+    }
+  });
+});
+
+describe('updateRecurringExpenseRuleForDb', () => {
+  it('updates the editable fields for a subscription rule', async () => {
+    const database = await createTestDb(`recurring-edit-rule-${crypto.randomUUID()}`);
+    try {
+      const ruleId = await database.recurringRules.add({
+        type: 'expense',
+        name: 'Old Streaming',
+        amount: 9.99,
+        categoryId: 1,
+        merchantName: 'Old Stream',
+        paymentMethod: 'Debit',
+        dayOfMonth: 1,
+        startDate: '2026-01-01',
+        enabled: true,
+      });
+
+      await updateRecurringExpenseRuleForDb(database, ruleId, {
+        name: 'New Streaming',
+        amount: 14.99,
+        categoryId: 2,
+        merchantName: 'New Stream',
+        paymentMethod: 'Chase',
+        startDate: '2026-02-01',
+      });
+
+      const rule = await database.recurringRules.get(ruleId);
+      expect(rule).toMatchObject({
+        type: 'expense',
+        name: 'New Streaming',
+        amount: 14.99,
+        categoryId: 2,
+        merchantName: 'New Stream',
+        paymentMethod: 'Chase',
+        dayOfMonth: 1,
+        startDate: '2026-02-01',
+        enabled: true,
+      });
     } finally {
       await database.delete();
     }

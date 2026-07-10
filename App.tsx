@@ -1,7 +1,10 @@
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { Sidebar } from './components/Sidebar';
+import { AutosaveBanner } from './components/AutosaveBanner';
+import { initAutosave } from './services/autosaveService';
+import { applyTheme, getStoredTheme } from './hooks/useTheme';
 import { Dashboard } from './pages/Dashboard';
 import { Expenses } from './pages/Expenses';
 import { Income } from './pages/Income';
@@ -15,10 +18,11 @@ interface LayoutProps {
 }
 
 const Layout: React.FC<LayoutProps> = ({ children }) => (
-  <div className="flex min-h-screen bg-slate-50 text-slate-900">
+  <div className="flex min-h-screen bg-slate-50 text-slate-900 dark:bg-slate-900 dark:text-slate-100">
     <Sidebar />
     <main className="flex-1 p-8 pt-16">
       <div className="max-w-7xl mx-auto">
+        <AutosaveBanner />
         {children}
       </div>
     </main>
@@ -26,6 +30,11 @@ const Layout: React.FC<LayoutProps> = ({ children }) => (
 );
 
 function App() {
+  useEffect(() => {
+    applyTheme(getStoredTheme());
+    void initAutosave();
+  }, []);
+
   return (
     <HashRouter>
       <Layout>
